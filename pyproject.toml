@@ -10,6 +10,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "pydantic>=2,<3",
     "pylatexenc==2.11",
+    "rank-bm25==0.2.2",
 ]
 
 [tool.uv]
