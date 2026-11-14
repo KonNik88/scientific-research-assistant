@@ -4,7 +4,7 @@
 **Experiment date:** 2026-11-14
 **Status:** First diagnostic baseline; not an independently validated scientific retrieval benchmark.
 **Starting Git commit:** `9f43bfadf8acf502ddd59f45d29327e381a8a5c9`
-**Working branch:** `feat/bm25-baseline` (experiment commit pending).
+**Implementation commit:** `b906396` (`feat/bm25-baseline`; local commit at audit time).
 
 ## 1. Objective
 
@@ -80,9 +80,9 @@ The present findings are **diagnostic observations**, not a causal demonstration
 - Saved per-query results: `research/data/retrieval/bm25_baseline_v1.jsonl`, 35 rows with top-10 (350 ranked hits total).
 - Output JSONL SHA-256 (local 2026-11-14 run): `f3fe62a9d0ef472d2fe9526c9cffb9d2bd8ae1a85a017af4288cb51061d92d2d`.
 - Output was read back successfully (35 unique `qa_id`, exactly 10 ranked hits per query, ranks 1–10).
-- Full repository test suite: **332 passed** (2026-11-14 local run). Ruff check and Ruff format check passed. Mypy passed for the new BM25 module and its three tests in an earlier run; a full-project mypy check should be executed before the experiment commit.
+- Full repository test suite: **332 passed** (2026-11-14 local run). Ruff check and Ruff format check passed. Full mypy check passed for `research/spikes` and `tests` (80 source files); the commit also passed pre-commit Ruff and mypy checks.
 - The output file matches the repository's `research/data/` ignore rule, so it was explicitly staged with `git add -f`; do not broaden `.gitignore` merely to commit this artifact.
-- **Line-ending safeguard before finalizing the commit:** extend `.gitattributes` with `research/data/retrieval/*.jsonl text eol=lf`, then re-stage this JSONL and verify its SHA-256. Otherwise a future Windows checkout may convert its LF line endings to CRLF and change the on-disk SHA-256 without changing its logical records.
+- **Line endings:** `.gitattributes` includes `research/data/retrieval/*.jsonl text eol=lf`; `git ls-files --eol` reported `i/lf w/lf` and the result JSONL hash remained unchanged.
 
 **Reproduction command (uses a new output path, because the script refuses overwrite):**
 
@@ -91,7 +91,7 @@ uv run --locked python -m research.spikes.bm25_baseline \
   --output research/data/retrieval/bm25_baseline_v1_reproduced.jsonl
 ```
 
-Compare the new artifact's SHA-256 to the value above. Input JSONL hashes, `uv.lock`, preprocessing, scores/tie-breaking policy, and Git commit should be held fixed. The *final implementation commit* should be added to this report once available.
+Compare the new artifact's SHA-256 to the value above. Input JSONL hashes, `uv.lock`, preprocessing, scores/tie-breaking policy, and Git commit should be held fixed.
 
 ## 7. Next experiments (not included in v1)
 
@@ -101,3 +101,37 @@ Compare the new artifact's SHA-256 to the value above. Input JSONL hashes, `uv.l
 4. In later stages, test structure-aware passages, dense retrieval, hybrid retrieval, and citation-aware evidence discovery on a better-validated benchmark.
 
 **Conclusion:** The first BM25 baseline is technically reproducible and returns the annotated source in top-10 for 31/35 pilot questions. This is encouraging for pipeline readiness but insufficient to conclude that scientific evidence retrieval or answer generation is reliable. The next priority is error analysis and validation of alternative evidence, not tuning toward a higher pilot score.
+
+## 8. Post-baseline qualitative evidence audit (exploratory)
+
+**Scope.** We manually inspected the annotated evidence and the retrieved top-10 paragraphs for the four queries whose known source was ranked below 10. These queries were *selected because they failed known-evidence Hit@10*, not sampled at random. The judgments below were developed with LLM assistance; independent expert validation and adjudication remain pending. No original QA record, source paragraph, or saved BM25 output was modified.
+
+**Interpretation protocol.** For each **individual retrieved paragraph**:
+
+- **S (sufficient):** independently supports the complete QA answer, including any essential qualifiers; direct or logically sufficient indirect evidence is acceptable.
+- **P (partial):** supports only part of the answer or its mechanism, but does not establish the full claim.
+- **T (topical):** discusses related concepts without substantiating the answer.
+- **N (not relevant):** does not meaningfully address the claim.
+- **U (uncertain):** available context is insufficient for a defensible judgment.
+
+Ratings concern *single-paragraph sufficiency*, not whether several passages could jointly support an answer or whether a related publication describes an identical experimental setting. `S@10` below is a **case-level qualitative observation**, **not** a new validated benchmark metric.
+
+| QA ID | Known source rank | Notable retrieved fragments | Preliminary single-passage S in top-10? | Main observation |
+|---|---:|---|---|---|
+| `qa_08_5b_recovery_930be22e40ab` | 47 | Rank 4: `1406.1078v3:paragraph:40940-41582` (**S**); rank 3 partial | **Yes (rank 4)** | Another paragraph in the same paper states that input and output can each have arbitrary length, indirectly but sufficiently supporting unequal lengths. |
+| `qa_manual_topup_0001` | 30 | Rank 2: `1409.0473v7:paragraph:10289-10660` (**P**); rank 5: `1508.07909v5:paragraph:4529-4979` (**P**) | **No identified S** | Rank 2 describes contextual content; rank 5 describes forward/backward state concatenation in another paper. Neither independently states the complete answer under the strict criterion. |
+| `qa_pilot_0011` | 19 | Rank 6: `1512.00567v3:paragraph:9897-10502` (**P**); rank 4 (`1610.02357v3:paragraph:3317-3634`) discusses parameter efficiency | **No identified S** | A nearby passage explains computationally efficient factorization and representational expressiveness but does not directly establish both low computation and high end-to-end model quality. Many results concern related Xception mechanisms. |
+| `qa_pilot_0002` | 14 | Ranks 2, 4, and 7 provide background on normalization, mini-batches, or inter-example dependencies (**P/T**) | **No identified S** | All top-10 paragraphs come from the correct Layer Normalization paper, yet none explicitly names the requested settings: online learning and very large distributed models requiring small mini-batches. |
+
+### Evidence-specific cautions
+
+1. **Case 1: alternative evidence is not identical evidence.** The annotated source explicitly states that input length $T$ and output length $T'$ may differ. The paragraph ranked fourth states that the architecture maps a sequence of arbitrary length to another sequence of arbitrary length. This supports the same answer by inference, but is less direct; its **S** label is preliminary.
+2. **Case 2: partial evidence cannot automatically be combined across papers.** The rank-2 and rank-5 paragraphs cover complementary aspects of bidirectional annotations, but come from different publications. Their consistency and applicability to the specifically asked model would need to be checked before calling the union sufficient.
+3. **Case 3: related efficiency terms are not interchangeable.** Fewer parameters, greater representational expressiveness, less computation, faster execution, and higher task quality are distinct properties. A paragraph supporting one is not necessarily evidence for all others.
+4. **Case 4: correct paper identification is insufficient.** In the current question, the terms that uniquely identify the requested *settings* occur primarily in the answer, not the query. Lexical matching to `batch` and `normalization` retrieves many relevant-looking but non-answering passages.
+
+### Conclusions and implications
+
+For **one of the four selected queries**, the top-10 contains a **preliminarily sufficient alternative paragraph** despite the known source being ranked 47th. The other three have no identified single-paragraph sufficient result in top-10 under the strict labeling protocol, though several contain partial evidence. This does **not** justify changing the previously reported known-evidence metrics or computing a new corpus-wide sufficiency rate: the four-case sample is outcome-selected, no exhaustive alternative-evidence annotation exists, and these judgments are not independent expert labels.
+
+The audit motivates (a) evaluating alternative evidence as a separate, better-annotated task, (b) controlled lexical preprocessing comparisons, and later (c) testing structure-aware passage expansion and dense retrieval. Improvements in known-source rank must not be equated with improvements in scientific evidentiary sufficiency. Any further preprocessing comparison on these 35 inspected questions is **exploratory** rather than an unbiased held-out evaluation.
