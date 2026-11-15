@@ -4,6 +4,7 @@
 **Experiment date:** 2026-11-14
 **Status:** Exploratory diagnostic comparison; not an independently validated retrieval benchmark
 **Starting implementation:** `feat/bm25-baseline`, following BM25 baseline commit `b906396` and evidence-audit commit `74c0bc6`
+**Preprocessing implementation commit:** `a70125d` (`feat/bm25-baseline`)
 
 ## 1. Objective
 
@@ -89,7 +90,7 @@ The previous qualitative audit of four cases identified a preliminarily sufficie
 - Output SHA-256 (local run, 2026-11-14): `d36ac713bfdf6dbd3f25d6529a7888a71c8cfa9e06d1874e4a30bbe7d8adf833`.
 - Readback: **PASSED** — 35 unique QA IDs, exact QA/source mapping, four result modes per QA, finite scores and ranks within 1–482.
 - The recomputed `baseline` ranks **and scores** match the saved `bm25_baseline_v1.jsonl` for all 35 questions (score comparison with floating-point tolerance).
-- Full local checks reported: **336 passed** in pytest, Ruff check passed, mypy passed for **82 source files**. A separate commit has not yet been recorded for this experiment.
+- Full local checks reported: **336 passed** in pytest, Ruff check passed, mypy passed for **82 source files**. The preprocessing experiment was committed as `a70125d`; pre-commit Ruff, format, and mypy checks passed.
 - The original BM25 code and results were not changed. Input JSONL were not rewritten. Document identity and provenance remain anchored to the original `source_id` records.
 
 **Reproduction** (use a new output name: the script opens its output in exclusive-create mode):
@@ -110,7 +111,47 @@ The sample is small, includes related questions and repeated sources, and was al
 
 **Next steps:**
 
-1. Commit this fixed comparison and its report without further stop-word/stemming tuning on the 35 QA.
-2. If investigating LaTeX normalization, treat it as a separate, narrowly specified representation experiment; preserve original `raw_latex` and provenance, and audit whether mathematical notation is lost.
-3. Compare BM25 versus BM25+ with fixed text processing and a predeclared evaluation protocol; do not conflate preprocessing changes with algorithm changes.
-4. Build a broader, independently reviewed scientific QA/evidence evaluation set before making claims about dense, hybrid, citation-aware, or answer-grounding quality.
+1. Keep this fixed comparison and its committed results unchanged; avoid further stop-word/stemming tuning on the 35 QA.
+2. Record the read-only LaTeX representation audit (Section 8); do not introduce generic LaTeX-to-text conversion or modify original `raw_latex` and provenance.
+3. Implement one fixed dense-retrieval baseline over the same paragraphs, using the existing known-evidence evaluation protocol; compare with both lexical BM25 variants. Keep BM25+ optional as a later independent comparison.
+4. Follow with a minimal sparse+dense hybrid comparison and expand independently reviewed QA/evidence annotations before claiming general retrieval or answer-grounding quality.
+
+
+## 8. Post-experiment LaTeX representation audit (read-only)
+
+**Purpose.** Determine whether raw TeX markup produces enough lexical noise to justify a separate BM25 cleanup variant, while checking whether a generic LaTeX-to-text conversion can preserve scientific notation. **This was diagnostic inspection, not an additional ranking experiment.** All 482 exported paragraphs and their source offsets remain unchanged.
+
+### 8.1 Corpus-wide command census
+
+A simple regular expression (`\\([A-Za-z@]+)`) identified TeX control-word names in the two frozen source-paragraph JSONL files:
+
+| Diagnostic count | Observed |
+|---|---:|
+| Total paragraphs | 482 |
+| Paragraphs with at least one TeX command | 344 (71.4%) |
+| Paragraphs containing one of the selected formatting commands | 36 (7.5%) |
+| Paragraphs containing one of the selected citation **or internal-reference** commands | 212 (44.0%) |
+| Distinct command names | 121 |
+
+Selected command frequencies (occurrences, **not** document counts): `cite` 136, `ref` 126, `citep` 103, `times` 72, `mbox` 63, `citet` 39, `footnote` 35, `emph` 34, `textit` 28, `eqref` 19, `ora` 15, `ola` 11, `textbf` 11. The formatting and citation/reference categories overlap, and the category membership was limited to explicit command-name lists; the percentages should not be interpreted as exact shares of all formatting or citation constructs.
+
+A separate regex-based count of recognized citation commands and their bibliography-key arguments found **138/482 paragraphs (28.6%)**, **273 citation-command matches**, and **423 tokens originating from citation-key arguments** out of **32,334 tokens** in the raw paragraph corpus (approximately **1.31%**). This estimate excludes citation command names and may miss nonstandard/nested syntax. The discrepancy between 138 and 212 paragraphs is expected: the broader 212 count also includes internal references such as `\ref` and `\eqref`.
+
+### 8.2 Manual conversion audit
+
+`pylatexenc.latex2text.LatexNodes2Text` was applied in memory to the *known evidence* paragraphs for the four previously audited QA cases:
+
+| QA | Raw to converted tokens | Observation |
+|---|---:|---|
+| `qa_08_5b_recovery_930be22e40ab` | 96 → 90 | `\textit{encode}` and `\textit{decode}` retain the words while formatting commands disappear; mathematical typography changes |
+| `qa_manual_topup_0001` | 104 → 87 | Different user-defined macro expressions `\ora{h}_j` and `\ola{h}_j` both become `h_j`; `\eqref{...}` becomes an unresolved `<ref>` placeholder |
+| `qa_pilot_0011` | 89 → 88 | `\times` converts to `×`; surrounding scientific prose remains unchanged |
+| `qa_pilot_0002` | 92 → 92 | The source paragraph contains no markup requiring conversion and remains unchanged |
+
+**Material issue:** generic conversion collapses two distinct mathematical notations in the bidirectional-encoder example. Although the nearby prose still distinguishes forward and backward hidden states, the mathematical expressions are no longer distinct. Unresolved internal-reference identifiers are also lost in the converted text. These transformations are therefore not safe as a general replacement for original evidence.
+
+### 8.3 Decision and limitation
+
+**Decision:** do **not** introduce an automatic `LatexNodes2Text` BM25 preprocessing variant or blanket citation-key removal at this stage. Raw TeX remains the immutable, provenance-bearing evidence source; its lexical search representation may be changed only in explicitly measured future experiments. The citation-key arguments represent a small measured fraction of raw tokens, but **this does not establish that removing them has no ranking effect**. Likewise, 36 formatting-affected paragraphs alone do not prove that cleanup would be useless. The current diagnostics simply provide insufficient justification for the added complexity and potential scientific-notation loss.
+
+The next priority is a **single controlled dense-retrieval baseline** on the same 482 paragraphs and 35 QA, then analysis of sparse vs. dense retrieval errors. The 35 QA remain a development/diagnostic set; independent relevance/evidence annotation will be needed before making claims about general retrieval effectiveness.
