@@ -1,4 +1,17 @@
-"""Reproducible paragraph-level BGE dense known-evidence retrieval baseline."""
+"""Reproducible paragraph-level BGE dense known-evidence retrieval baseline.
+
+Run from the repository root (original BGE-small v1):
+    uv run --locked python -m research.spikes.dense_baseline \
+        --model small \
+        --output research/data/retrieval/dense_baseline_v1.jsonl \
+        --embeddings-output research/data/retrieval/dense_embeddings_v1.npz
+
+BGE-large (same pipeline, different pinned model):
+    uv run --locked python -m research.spikes.dense_baseline \
+        --model large \
+        --output research/data/retrieval/dense_large_v1.jsonl \
+        --embeddings-output research/data/retrieval/dense_large_embeddings_v1.npz
+"""
 
 from __future__ import annotations
 
@@ -9,7 +22,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from huggingface_hub import hf_hub_download
 from sentence_transformers import SentenceTransformer
 
 from research.spikes.bm25_baseline import (
@@ -21,10 +33,24 @@ from research.spikes.bm25_baseline import (
     reciprocal_rank_at_k,
 )
 
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
+# Pinned revisions from the original, independently recorded diagnostic runs.
+# model_name, revision, embedding_dimension, batch_size
+MODEL_SPECS = {
+    "small": (
+        "BAAI/bge-small-en-v1.5",
+        "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+        384,
+        16,
+    ),
+    "large": (
+        "BAAI/bge-large-en-v1.5",
+        "d4aa6901d3a41ba39fb536a557fa166f842b0e09",
+        1024,
+        4,
+    ),
+}
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 MAX_TOKENS = 512
-BATCH_SIZE = 16
 EXPECTED_SHA256 = {
     "source_paragraphs.jsonl": (
         "99a144d1f2f0b8897d9a12fd0d581999b54070c7c3c12f43a6ee0955f4617963"
@@ -42,30 +68,18 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def cached_model_revision() -> str:
-    """Get the immutable HF revision of the locally cached model config."""
-    config_path = Path(
-        hf_hub_download(MODEL_NAME, "config.json", local_files_only=True)
-    )
-    parts = config_path.parts
-    if "snapshots" not in parts:
-        raise RuntimeError(f"Cannot identify HF snapshot revision: {config_path}")
-    revision = parts[parts.index("snapshots") + 1]
-    if len(revision) != 40:
-        raise RuntimeError(f"Unexpected HF snapshot revision: {revision}")
-    return revision
-
-
 def known_rank(ranking: list[int], known_index: int) -> int:
     return ranking.index(known_index) + 1
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=tuple(MODEL_SPECS), default="small")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embeddings-output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     args = parser.parse_args()
+    model_name, revision, dimension, batch_size = MODEL_SPECS[args.model]
 
     output: Path = args.output
     embeddings_output: Path = args.embeddings_output
@@ -96,10 +110,9 @@ def main() -> None:
 
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but not available")
-    revision = cached_model_revision()
-    model = SentenceTransformer(MODEL_NAME, revision=revision, device=args.device)
+    model = SentenceTransformer(model_name, revision=revision, device=args.device)
     model.max_seq_length = MAX_TOKENS
-    if model.get_embedding_dimension() != 384:
+    if model.get_embedding_dimension() != dimension:
         raise ValueError("Unexpected embedding dimension")
 
     document_texts = [row["raw_latex"] for row in sources]
@@ -123,13 +136,13 @@ def main() -> None:
         for source_id, length in zip(source_ids, doc_lengths, strict=True)
         if length > MAX_TOKENS
     ]
-    print(f"Model: {MODEL_NAME}@{revision}")
+    print(f"Model: {model_name}@{revision}")
     print(f"Device: {args.device}, sources: {len(sources)}, QA: {len(questions)}")
     print(f"Paragraphs truncated to {MAX_TOKENS} tokens: {overlong_ids}")
 
     doc_embeddings = model.encode(
         document_texts,
-        batch_size=BATCH_SIZE,
+        batch_size=batch_size,
         device=args.device,
         normalize_embeddings=True,
         convert_to_numpy=True,
@@ -138,14 +151,17 @@ def main() -> None:
     )
     query_embeddings = model.encode(
         query_texts,
-        batch_size=BATCH_SIZE,
+        batch_size=batch_size,
         device=args.device,
         normalize_embeddings=True,
         convert_to_numpy=True,
         show_progress_bar=True,
         prompt="",
     )
-    if doc_embeddings.shape != (482, 384) or query_embeddings.shape != (35, 384):
+    if doc_embeddings.shape != (482, dimension) or query_embeddings.shape != (
+        35,
+        dimension,
+    ):
         raise ValueError("Unexpected embedding matrix shapes")
     if not (np.isfinite(doc_embeddings).all() and np.isfinite(query_embeddings).all()):
         raise ValueError("Non-finite embeddings")
@@ -169,7 +185,7 @@ def main() -> None:
                 "known_evidence_rank": rank,
                 "known_evidence_score": float(scores[known_index]),
                 "verification_status": qa["verification_status"],
-                "model_name": MODEL_NAME,
+                "model_name": model_name,
                 "model_revision": revision,
                 "top_10": [
                     {
@@ -207,13 +223,32 @@ def main() -> None:
             qa_ids=np.asarray(qa_ids),
             document_embeddings=doc_embeddings,
             query_embeddings=query_embeddings,
-            model_name=np.asarray(MODEL_NAME),
+            model_name=np.asarray(model_name),
             model_revision=np.asarray(revision),
             query_prefix=np.asarray(QUERY_PREFIX),
             max_seq_length=np.asarray(MAX_TOKENS),
         )
     print(f"Saved: {output}")
     print(f"Embeddings: {embeddings_output}")
+    reloaded = load_jsonl(output)
+    if len(reloaded) != len(questions) or [row["qa_id"] for row in reloaded] != qa_ids:
+        raise ValueError("JSONL readback did not match the input questions")
+    for row in reloaded:
+        ranked = row["ranked_source_ids"]
+        if len(ranked) != len(source_ids) or set(ranked) != set(source_ids):
+            raise ValueError(f"Invalid full ranking for {row['qa_id']}")
+        if ranked[row["known_evidence_rank"] - 1] != row["known_evidence_source_id"]:
+            raise ValueError(f"Evidence rank mismatch for {row['qa_id']}")
+    with np.load(embeddings_output, allow_pickle=False) as saved:
+        if (
+            saved["document_embeddings"].shape != (len(sources), dimension)
+            or saved["query_embeddings"].shape != (len(questions), dimension)
+            or str(saved["model_revision"]) != revision
+            or saved["source_ids"].tolist() != source_ids
+            or saved["qa_ids"].tolist() != qa_ids
+        ):
+            raise ValueError("Embedding cache readback failed")
+    print("Readback: PASSED")
     print(f"JSONL SHA-256: {sha256_file(output)}")
     print(f"NPZ SHA-256: {sha256_file(embeddings_output)}")
 
