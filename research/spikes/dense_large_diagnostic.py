@@ -1,11 +1,4 @@
-"""Read-only comparison of BGE-large against frozen BGE-small and BM25.
-
-Run from the Scientific Research Assistant repository root:
-    uv run --locked python dense_large_diagnostic.py
-
-Requires CUDA and network access to download the larger model on first run.
-Does not write to the repository or alter earlier experiments.
-"""
+"""Read-only comparison of BGE-large against frozen BGE-small and BM25."""
 
 from __future__ import annotations
 
@@ -27,7 +20,7 @@ from research.spikes.dense_baseline import EXPECTED_SHA256, sha256_file
 MODEL_NAME = "BAAI/bge-large-en-v1.5"
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 MAX_TOKENS = 512
-BATCH_SIZE = 4  # Conservative default for RTX 2070 SUPER (8 GB VRAM).
+BATCH_SIZE = 4
 RETRIEVAL_DIR = DATA_DIR.parent / "retrieval"
 
 
@@ -79,7 +72,6 @@ def main() -> None:
     if set(qa_ids) != set(bm25_saved) or set(qa_ids) != set(small_saved):
         raise ValueError("Saved experiment QA IDs do not match")
 
-    # Resolve revision BEFORE loading and pass the immutable commit to the loader.
     revision = HfApi().model_info(MODEL_NAME).sha
     if not revision or len(revision) != 40:
         raise RuntimeError(f"Cannot establish a model revision: {revision}")
@@ -187,11 +179,11 @@ def main() -> None:
 
     print("\n=== DIFFICULT CASES ===")
     for qa_id in (
-        "qa_08_5b_preliminary_0004",  # gradient clipping 5.0 vs 1.0
-        "qa_pilot_0012",  # modest-sized data
-        "qa_pilot_0002",  # online/distributed BN settings
-        "qa_manual_topup_0001",  # bidirectional annotation
-        "qa_pilot_0011",  # factorization
+        "qa_08_5b_preliminary_0004",
+        "qa_pilot_0012",
+        "qa_pilot_0002",
+        "qa_manual_topup_0001",
+        "qa_pilot_0011",
     ):
         print(
             f"{qa_id}: BM25={bm25_ranks[qa_id]}, "

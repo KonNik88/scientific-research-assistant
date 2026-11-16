@@ -1,12 +1,4 @@
-"""Diagnose known-evidence coverage from unions of saved retrieval rankings.
-
-Run from the repository root:
-    uv run --locked python -m research.spikes.candidate_union_diagnostic \
-        --output research/data/retrieval/candidate_union_v1.jsonl
-
-Uses the same 482 paragraphs and 35 QA as the pinned BM25/Dense pilots.
-No embeddings are computed. Source IDs, not paragraph texts, define identity.
-"""
+"""Diagnose known-evidence coverage from unions of saved retrieval rankings."""
 
 from __future__ import annotations
 

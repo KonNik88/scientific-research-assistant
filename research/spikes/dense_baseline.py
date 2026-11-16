@@ -1,17 +1,4 @@
-"""Reproducible paragraph-level BGE dense known-evidence retrieval baseline.
-
-Run from the repository root (original BGE-small v1):
-    uv run --locked python -m research.spikes.dense_baseline \
-        --model small \
-        --output research/data/retrieval/dense_baseline_v1.jsonl \
-        --embeddings-output research/data/retrieval/dense_embeddings_v1.npz
-
-BGE-large (same pipeline, different pinned model):
-    uv run --locked python -m research.spikes.dense_baseline \
-        --model large \
-        --output research/data/retrieval/dense_large_v1.jsonl \
-        --embeddings-output research/data/retrieval/dense_large_embeddings_v1.npz
-"""
+"""Reproducible paragraph-level BGE dense known-evidence retrieval baseline."""
 
 from __future__ import annotations
 
@@ -33,8 +20,6 @@ from research.spikes.bm25_baseline import (
     reciprocal_rank_at_k,
 )
 
-# Pinned revisions from the original, independently recorded diagnostic runs.
-# model_name, revision, embedding_dimension, batch_size
 MODEL_SPECS = {
     "small": (
         "BAAI/bge-small-en-v1.5",
@@ -197,8 +182,6 @@ def main() -> None:
                     }
                     for position, i in enumerate(ranking[:10], start=1)
                 ],
-                # Full ordering is intentionally stored for later RRF without
-                # having to re-encode the texts or re-run the dense model.
                 "ranked_source_ids": [source_ids[i] for i in ranking],
             }
         )

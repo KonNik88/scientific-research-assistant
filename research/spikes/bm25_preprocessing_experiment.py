@@ -137,7 +137,6 @@ def main() -> None:
         mrr = sum(reciprocal_rank_at_k(rank, 10) for rank in ranks) / n
         print(f"MRR@10: {mrr:.4f}")
 
-    # Verify that the original experiment is reproduced unchanged.
     baseline_path = DATA_DIR.parent / "retrieval" / "bm25_baseline_v1.jsonl"
     saved_baseline = {record["qa_id"]: record for record in load_jsonl(baseline_path)}
 

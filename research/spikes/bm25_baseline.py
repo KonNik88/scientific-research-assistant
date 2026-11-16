@@ -63,7 +63,6 @@ def main() -> None:
     if len(source_ids) != len(set(source_ids)):
         raise ValueError("Duplicate source_id in the corpus")
 
-    # Load QA and verify known evidence references.
     queries = load_jsonl(DATA_DIR / QA_FILE)
 
     qa_ids = [record["qa_id"] for record in queries]

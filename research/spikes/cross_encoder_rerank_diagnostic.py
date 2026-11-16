@@ -1,9 +1,4 @@
 """Diagnostic evidence reranking of BM25 and BM25+BGE-large candidates.
-
-Run from repository root:
-    uv run --locked python -m research.spikes.cross_encoder_rerank_diagnostic \
-        --output research/data/retrieval/cross_encoder_rerank_v1.jsonl
-
 The known evidence is used ONLY for evaluation, never for candidate selection
 or score computation. Candidate lists are frozen from candidate_union_v1.
 """
@@ -121,8 +116,6 @@ def main() -> None:
     print(f"Device: {args.device}, max pair length: {MAX_LENGTH}")
     print(f"Candidates: BM25 top-{CANDIDATE_K} vs BM25 + BGE-large top-{CANDIDATE_K}")
 
-    # One score for every unique union candidate. BM25-only reranking reuses
-    # exactly the same scores for its subset, avoiding separate model calls.
     rows: list[dict[str, Any]] = []
     ranks: dict[str, list[int | None]] = {
         "bm25_original": [],
@@ -153,7 +146,7 @@ def main() -> None:
             (question["question"], sources_by_id[source_id]["raw_latex"])
             for source_id in union_ids
         ]
-        # Count model-tokenizer truncation at the *pair* level, not per passage.
+
         for query, passage in pairs:
             length = len(
                 model.tokenizer(

@@ -1,9 +1,4 @@
-"""Reproduce equal-weight RRF of BM25 Stop/Stem and BGE-small Dense.
-
-From the repository root:
-    uv run --locked python -m research.spikes.hybrid_rrf_baseline \
-        --output research/data/retrieval/hybrid_rrf_v1.jsonl
-"""
+"""Reproduce equal-weight RRF of BM25 Stop/Stem and BGE-small Dense."""
 
 from __future__ import annotations
 
@@ -199,7 +194,6 @@ def main() -> None:
         f"unchanged={35 - improved - worsened}"
     )
 
-    # Fail rather than silently export a run that differs from the audited v1.
     rrf_hits, rrf_mrr = metrics(per_method["rrf"])
     if rrf_hits != {1: 22, 3: 30, 5: 32, 10: 34} or not math.isclose(
         rrf_mrr, 0.7425, abs_tol=0.00005
