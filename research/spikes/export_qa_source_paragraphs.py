@@ -28,9 +28,18 @@ RESEARCH_08_5B_PAPERS = {
     "1706.03762v7": "ms.tex",
 }
 
+DEPTH1_BATCH01_PAPERS = {
+    "1412.3555v1": "chung2014dlrlw.tex",
+    "1508.04025v5": "emnlp15.tex",
+    "1602.02410v2": "lm_paper.tex",
+    "1703.03130v1": "iclr2017_conference.tex",
+    "1705.04304v3": "summarization.tex",
+}
+
 PAPER_SETS = {
     "pilot": PILOT_PAPERS,
     "research08_5b": RESEARCH_08_5B_PAPERS,
+    "depth1_batch01": DEPTH1_BATCH01_PAPERS,
 }
 
 
