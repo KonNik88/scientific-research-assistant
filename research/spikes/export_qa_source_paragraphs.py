@@ -36,10 +36,24 @@ DEPTH1_BATCH01_PAPERS = {
     "1705.04304v3": "summarization.tex",
 }
 
+DEPTH1_BATCH02_PAPERS = {
+    "1703.03906v2": "acl.tex",
+    "1601.06733v7": "emnlp2016.tex",
+    "1308.0850v5": "rnn_sequences.tex",
+    "1610.10099v2": "main.tex",
+    "1703.10722v3": "papertex.tex",
+    "1511.06114v4": "iclr16_multi.tex",
+    "1608.05859v3": "eacl2017.tex",
+    "1701.06538v1": "main.tex",
+    "1609.08144v2": "bnmt.tex",
+    "1606.04199v3": "NMT2015V10.tex",
+}
+
 PAPER_SETS = {
     "pilot": PILOT_PAPERS,
     "research08_5b": RESEARCH_08_5B_PAPERS,
     "depth1_batch01": DEPTH1_BATCH01_PAPERS,
+    "depth1_batch02": DEPTH1_BATCH02_PAPERS,
 }
 
 
