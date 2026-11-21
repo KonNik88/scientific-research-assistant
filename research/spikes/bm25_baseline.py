@@ -50,11 +50,20 @@ def main() -> None:
         description="Evaluate paragraph-level BM25 retrieval."
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--source-file",
+        action="append",
+        dest="source_files",
+        metavar="FILENAME",
+        help="Source JSONL filename; repeat to select multiple files.",
+    )
     args = parser.parse_args()
+
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
 
     sources = [
         record
-        for filename in SOURCE_FILES
+        for filename in source_files
         for record in load_jsonl(DATA_DIR / filename)
     ]
 
