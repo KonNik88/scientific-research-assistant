@@ -75,11 +75,26 @@ def preprocess(text: str, mode: str) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--source-file",
+        action="append",
+        dest="source_files",
+        metavar="FILENAME",
+        help="Source JSONL filename; repeat to select multiple files.",
+    )
+    parser.add_argument(
+        "--baseline-file",
+        type=Path,
+        default=DATA_DIR.parent / "retrieval" / "bm25_baseline_v1.jsonl",
+        help="Saved raw BM25 results for the selected corpus.",
+    )
     args = parser.parse_args()
+
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
 
     sources = [
         record
-        for filename in SOURCE_FILES
+        for filename in source_files
         for record in load_jsonl(DATA_DIR / filename)
     ]
     queries = load_jsonl(DATA_DIR / QA_FILE)
@@ -137,8 +152,9 @@ def main() -> None:
         mrr = sum(reciprocal_rank_at_k(rank, 10) for rank in ranks) / n
         print(f"MRR@10: {mrr:.4f}")
 
-    baseline_path = DATA_DIR.parent / "retrieval" / "bm25_baseline_v1.jsonl"
-    saved_baseline = {record["qa_id"]: record for record in load_jsonl(baseline_path)}
+    saved_baseline = {
+        record["qa_id"]: record for record in load_jsonl(args.baseline_file)
+    }
 
     if set(saved_baseline) != set(results["baseline"]):
         raise ValueError("Baseline QA identifiers do not match")
