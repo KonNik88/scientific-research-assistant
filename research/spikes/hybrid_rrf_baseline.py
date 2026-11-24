@@ -1,4 +1,4 @@
-"""Reproduce equal-weight RRF of BM25 Stop/Stem and BGE-small Dense."""
+"""Evaluate equal-weight RRF of BM25 Stop/Stem and BGE Dense retrieval."""
 
 from __future__ import annotations
 
@@ -28,6 +28,15 @@ INPUT_HASHES = {
     ),
     "dense_baseline_v1.jsonl": (
         "67641c867ed00f6692465c73445d0460a990c07f25a5dff220bcedbfe3d85114"
+    ),
+    "bm25_preprocessing_corpus22_v1.jsonl": (
+        "59029d0e17ca5af0603b04e5e49e04282ecd71afa3936d7b37e7b69c2c1cdbd3"
+    ),
+    "dense_corpus22_small_v1.jsonl": (
+        "c9b3528476191b606bd2e94692ac27c90836d43717ff44b8f43b1fa9b4c678d6"
+    ),
+    "dense_corpus22_large_v1.jsonl": (
+        "26a59096edb070c6fcffa233f753c4799ac4d61e2e51dca3942746b77a41f13d"
     ),
 }
 
@@ -67,32 +76,59 @@ def metrics(ranks: list[int]) -> tuple[dict[int, int], float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--source-file",
+        action="append",
+        dest="source_files",
+        metavar="FILENAME",
+        help="Source JSONL filename; repeat to select multiple files.",
+    )
+    parser.add_argument(
+        "--bm25-file",
+        default="bm25_preprocessing_v1.jsonl",
+        help="Saved BM25 preprocessing results.",
+    )
+    parser.add_argument(
+        "--dense-file",
+        default="dense_baseline_v1.jsonl",
+        help="Saved dense retrieval results.",
+    )
     args = parser.parse_args()
     output: Path = args.output
     if output.exists():
         parser.error(f"Output already exists (refusing overwrite): {output}")
 
-    for filename, expected_hash in INPUT_HASHES.items():
+    for filename in (args.bm25_file, args.dense_file):
+        expected_hash = INPUT_HASHES.get(filename)
+        if expected_hash is None:
+            raise ValueError(f"No pinned SHA-256 for input: {filename}")
+
         actual_hash = sha256_file(RETRIEVAL_DIR / filename)
         if actual_hash != expected_hash:
             raise ValueError(f"Input SHA-256 mismatch for {filename}: {actual_hash}")
 
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
+
     sources = [
-        row for filename in SOURCE_FILES for row in load_jsonl(DATA_DIR / filename)
+        row for filename in source_files for row in load_jsonl(DATA_DIR / filename)
     ]
     questions = load_jsonl(DATA_DIR / QA_FILE)
     source_ids = [row["source_id"] for row in sources]
     qa_ids = [row["qa_id"] for row in questions]
-    if len(sources) != 482 or len(questions) != 35:
+    if not sources or len(questions) != 35:
         raise ValueError("Unexpected corpus or question count")
-    if len(set(source_ids)) != 482 or len(set(qa_ids)) != 35:
+
+    if tuple(source_files) == SOURCE_FILES and len(sources) != 482:
+        raise ValueError("Unexpected default corpus count")
+
+    if len(set(source_ids)) != len(source_ids) or len(set(qa_ids)) != len(qa_ids):
         raise ValueError("Duplicate source or QA IDs")
     source_positions = {source_id: i for i, source_id in enumerate(source_ids)}
     if any(row["source_id"] not in source_positions for row in questions):
         raise ValueError("QA refers to a source missing from the corpus")
 
-    bm25_rows = load_jsonl(RETRIEVAL_DIR / "bm25_preprocessing_v1.jsonl")
-    dense_rows = load_jsonl(RETRIEVAL_DIR / "dense_baseline_v1.jsonl")
+    bm25_rows = load_jsonl(RETRIEVAL_DIR / args.bm25_file)
+    dense_rows = load_jsonl(RETRIEVAL_DIR / args.dense_file)
     bm25_saved = {row["qa_id"]: row for row in bm25_rows}
     dense_saved = {row["qa_id"]: row for row in dense_rows}
     if (
@@ -136,6 +172,8 @@ def main() -> None:
             raise ValueError(f"BM25 baseline mismatch for {qa_id}")
 
         dense_row = dense_saved[qa_id]
+        if dense_row["question"] != qa["question"]:
+            raise ValueError(f"Dense question mismatch for {qa_id}")
         dense_order = dense_row["ranked_source_ids"]
         if dense_row["known_evidence_source_id"] != evidence_id:
             raise ValueError(f"Dense evidence mismatch for {qa_id}")
@@ -194,11 +232,16 @@ def main() -> None:
         f"unchanged={35 - improved - worsened}"
     )
 
-    rrf_hits, rrf_mrr = metrics(per_method["rrf"])
-    if rrf_hits != {1: 22, 3: 30, 5: 32, 10: 34} or not math.isclose(
-        rrf_mrr, 0.7425, abs_tol=0.00005
+    if (
+        tuple(source_files) == SOURCE_FILES
+        and args.bm25_file == "bm25_preprocessing_v1.jsonl"
+        and args.dense_file == "dense_baseline_v1.jsonl"
     ):
-        raise ValueError("RRF v1 does not reproduce the diagnostic run")
+        rrf_hits, rrf_mrr = metrics(per_method["rrf"])
+        if rrf_hits != {1: 22, 3: 30, 5: 32, 10: 34} or not math.isclose(
+            rrf_mrr, 0.7425, abs_tol=0.00005
+        ):
+            raise ValueError("RRF v1 does not reproduce the diagnostic run")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8", newline="\n") as stream:
