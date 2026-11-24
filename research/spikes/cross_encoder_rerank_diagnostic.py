@@ -1,6 +1,6 @@
-"""Diagnostic evidence reranking of BM25 and BM25+BGE-large candidates.
-The known evidence is used ONLY for evaluation, never for candidate selection
-or score computation. Candidate lists are frozen from candidate_union_v1.
+"""Rerank frozen lexical and hybrid candidate pools with a cross-encoder.
+
+Known evidence is used only for evaluation and input validation.
 """
 
 from __future__ import annotations
@@ -28,13 +28,31 @@ from research.spikes.bm25_baseline import (
 RETRIEVAL_DIR = Path("research/data/retrieval")
 CANDIDATE_FILE = RETRIEVAL_DIR / "candidate_union_v1.jsonl"
 CANDIDATE_SHA256 = "594163aca2fb69db690f4265de784b22d4dc73d4b2151c166711c37209646a4f"
+CANDIDATE_HASHES = {
+    CANDIDATE_FILE.name: CANDIDATE_SHA256,
+    "candidate_union_corpus22_v1.jsonl": (
+        "ba83aa54d9a38c329c09075b44f86ac8dcc0fe4388e7fe70b8756e83972f2297"
+    ),
+}
 MODEL_NAME = "BAAI/bge-reranker-base"
 MAX_LENGTH = 512
 BATCH_SIZE = 4
 CANDIDATE_K = 10  # Depth for EACH first-stage retriever
+# Each arm specifies a candidate method, per-retriever depth and reranking flag.
 ARMS = {
-    "bm25": "bm25",
-    "bm25_large": "bm25_large",
+    "bm25_original": ("bm25", CANDIDATE_K, False),
+    "bm25_reranked": ("bm25", CANDIDATE_K, True),
+    "union_reranked": ("bm25_large", CANDIDATE_K, True),
+}
+EXPANDED_ARMS = {
+    f"{method}_{k}_{suffix}": (method, k, rerank)
+    for k in (10, 20)
+    for method, suffix, rerank in (
+        ("bm25", "original", False),
+        ("bm25", "reranked", True),
+        ("bm25_small", "reranked", True),
+        ("bm25_large", "reranked", True),
+    )
 }
 
 
@@ -76,28 +94,46 @@ def main() -> None:
     parser.add_argument(
         "--revision", help="Optional fixed Hugging Face commit SHA for repeat runs"
     )
+    parser.add_argument(
+        "--source-file", action="append", dest="source_files", metavar="FILENAME"
+    )
+    parser.add_argument(
+        "--candidate-file", choices=tuple(CANDIDATE_HASHES), default=CANDIDATE_FILE.name
+    )
+    parser.add_argument(
+        "--expanded",
+        action="store_true",
+        help="Evaluate BM25 and both hybrid pools at depths 10 and 20.",
+    )
     args = parser.parse_args()
     if args.output is not None and args.output.exists():
         parser.error(f"Output exists; refusing overwrite: {args.output}")
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but is unavailable")
-    actual = sha256(CANDIDATE_FILE)
-    if actual != CANDIDATE_SHA256:
+    candidate_file = RETRIEVAL_DIR / args.candidate_file
+    actual = sha256(candidate_file)
+    if actual != CANDIDATE_HASHES[args.candidate_file]:
         raise ValueError(f"Candidate Union SHA-256 mismatch: {actual}")
+
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
+    arms = EXPANDED_ARMS if args.expanded else ARMS
+    expected_count = 482 if args.candidate_file == CANDIDATE_FILE.name else 1403
+    if args.expanded and args.candidate_file == CANDIDATE_FILE.name:
+        parser.error("Expanded experiment requires a candidate file with depth 20")
 
     sources = [
         source
-        for filename in SOURCE_FILES
+        for filename in source_files
         for source in load_jsonl(DATA_DIR / filename)
     ]
     questions = load_jsonl(DATA_DIR / QA_FILE)
-    candidates = load_jsonl(CANDIDATE_FILE)
+    candidates = load_jsonl(candidate_file)
     sources_by_id = {row["source_id"]: row for row in sources}
     questions_by_id = {row["qa_id"]: row for row in questions}
     candidates_by_id = {row["qa_id"]: row for row in candidates}
     if (
-        len(sources) != 482
-        or len(sources_by_id) != 482
+        len(sources) != expected_count
+        or len(sources_by_id) != len(sources)
         or len(questions) != 35
         or len(questions_by_id) != 35
         or len(candidates) != 35
@@ -114,14 +150,12 @@ def main() -> None:
     )
     print(f"Model: {MODEL_NAME}@{revision}")
     print(f"Device: {args.device}, max pair length: {MAX_LENGTH}")
-    print(f"Candidates: BM25 top-{CANDIDATE_K} vs BM25 + BGE-large top-{CANDIDATE_K}")
+    print(f"Candidate arms: {', '.join(arms)}")
 
     rows: list[dict[str, Any]] = []
-    ranks: dict[str, list[int | None]] = {
-        "bm25_original": [],
-        "bm25_reranked": [],
-        "union_reranked": [],
-    }
+    ranks: dict[str, list[int | None]] = {name: [] for name in arms}
+    source_id_set = set(sources_by_id)
+    pair_count = 0
     truncated_count = 0
     truncated_qa_ids: set[str] = set()
     elapsed = 0.0
@@ -132,22 +166,44 @@ def main() -> None:
         item = candidates_by_id[qa_id]
         if evidence != item["known_evidence_source_id"]:
             raise ValueError(f"Known evidence mismatch: {qa_id}")
-        by_k = item["candidate_source_ids_by_k"]
-        bm25_ids = by_k["bm25"][str(CANDIDATE_K)]
-        union_ids = by_k["bm25_large"][str(CANDIDATE_K)]
         if (
-            len(bm25_ids) != CANDIDATE_K
-            or len(set(union_ids)) != len(union_ids)
-            or union_ids[:CANDIDATE_K] != bm25_ids
-            or not set(union_ids) <= set(sources_by_id)
+            evidence not in sources_by_id
+            or item["source_sha256"] != sources_by_id[evidence]["source_sha256"]
         ):
-            raise ValueError(f"Invalid candidate lists: {qa_id}")
+            raise ValueError(f"Evidence provenance mismatch: {qa_id}")
+        by_k = item["candidate_source_ids_by_k"]
+        arm_candidates: dict[str, list[str]] = {}
+        for name, (method, k, _) in arms.items():
+            ids: list[str] = by_k[method][str(k)]
+            bm25_ids: list[str] = by_k["bm25"][str(k)]
+            if (
+                len(bm25_ids) != k
+                or len(set(bm25_ids)) != k
+                or len(set(ids)) != len(ids)
+                or ids[:k] != bm25_ids
+                or len(ids) > (k if method == "bm25" else 2 * k)
+                or not set(ids) <= source_id_set
+            ):
+                raise ValueError(f"Invalid candidate lists: {qa_id}, {name}")
+            arm_candidates[name] = ids
+
+        # Score each unique question/source pair once across all selected arms.
+        pool_ids = list(
+            dict.fromkeys(
+                sid
+                for name, ids in arm_candidates.items()
+                if arms[name][2]
+                for sid in ids
+            )
+        )
+        pair_count += len(pool_ids)
         pairs = [
             (question["question"], sources_by_id[source_id]["raw_latex"])
-            for source_id in union_ids
+            for source_id in pool_ids
         ]
 
-        for query, passage in pairs:
+        truncated_ids: list[str] = []
+        for source_id, (query, passage) in zip(pool_ids, pairs, strict=True):
             length = len(
                 model.tokenizer(
                     query, passage, add_special_tokens=True, truncation=False
@@ -156,6 +212,7 @@ def main() -> None:
             if length > MAX_LENGTH:
                 truncated_count += 1
                 truncated_qa_ids.add(qa_id)
+                truncated_ids.append(source_id)
         start = perf_counter()
         scores = np.asarray(
             model.predict(
@@ -166,48 +223,42 @@ def main() -> None:
             )
         ).reshape(-1)
         elapsed += perf_counter() - start
-        if len(scores) != len(union_ids) or not np.isfinite(scores).all():
+        if len(scores) != len(pool_ids) or not np.isfinite(scores).all():
             raise ValueError(f"Invalid CrossEncoder scores: {qa_id}")
-        score_by_id = dict(zip(union_ids, map(float, scores), strict=True))
+        score_by_id = dict(zip(pool_ids, map(float, scores), strict=True))
 
-        bm25_new = rank_by_score(bm25_ids, score_by_id)
-        union_new = rank_by_score(union_ids, score_by_id)
-        bm25_rank = rank_or_none(bm25_ids, evidence)
-        bm25_new_rank = rank_or_none(bm25_new, evidence)
-        union_rank = rank_or_none(union_new, evidence)
-        ranks["bm25_original"].append(bm25_rank)
-        ranks["bm25_reranked"].append(bm25_new_rank)
-        ranks["union_reranked"].append(union_rank)
-        rows.append(
-            {
-                "qa_id": qa_id,
-                "known_evidence_source_id": evidence,
-                "model_name": MODEL_NAME,
-                "model_revision": revision,
-                "candidate_depth_per_retriever": CANDIDATE_K,
-                "arms": {
-                    "bm25_original": {
-                        "known_evidence_rank": bm25_rank,
-                        "ranked_source_ids": bm25_ids,
-                    },
-                    "bm25_reranked": {
-                        "known_evidence_rank": bm25_new_rank,
-                        "ranked_source_ids": bm25_new,
-                    },
-                    "union_reranked": {
-                        "known_evidence_rank": union_rank,
-                        "ranked_source_ids": union_new,
-                    },
-                },
-                "candidate_scores": [
-                    {"source_id": sid, "score": score_by_id[sid]} for sid in union_new
-                ],
+        arm_results: dict[str, dict[str, Any]] = {}
+        for name, (_, _, rerank) in arms.items():
+            ids = arm_candidates[name]
+            ordered = rank_by_score(ids, score_by_id) if rerank else ids
+            rank = rank_or_none(ordered, evidence)
+            ranks[name].append(rank)
+            arm_results[name] = {
+                "known_evidence_rank": rank,
+                "ranked_source_ids": ordered,
             }
-        )
+        row: dict[str, Any] = {
+            "qa_id": qa_id,
+            "known_evidence_source_id": evidence,
+            "model_name": MODEL_NAME,
+            "model_revision": revision,
+            "arms": arm_results,
+            "candidate_scores": [
+                {"source_id": sid, "score": score_by_id[sid]}
+                for sid in rank_by_score(pool_ids, score_by_id)
+            ],
+        }
+        if args.expanded:
+            row["candidate_depths_per_retriever"] = [10, 20]
+            row["truncated_source_ids"] = truncated_ids
+        else:
+            row["candidate_depth_per_retriever"] = CANDIDATE_K
+        rows.append(row)
 
     print(f"Verified: {len(sources)} sources, {len(questions)} QA")
     print("Candidate Union input SHA-256: MATCH")
-    print(f"Total inference time (excluding tokenization): {elapsed:.2f}s")
+    print(f"Unique question/source pairs scored: {pair_count}")
+    print(f"Total predict time (including internal tokenization): {elapsed:.2f}s")
     print(f"Pairs longer than {MAX_LENGTH} tokens: {truncated_count}")
     print(f"QA with truncated pairs: {sorted(truncated_qa_ids)}")
     print("One known evidence per QA; not exhaustive relevance annotations")
@@ -215,13 +266,12 @@ def main() -> None:
         describe(values, label)
 
     print("\n=== PER-QUESTION EVIDENCE RANKS ===")
+    print("qa_id", *arms, sep=" | ")
     for row in rows:
         arm_ranks = row["arms"]
         print(
             row["qa_id"],
-            arm_ranks["bm25_original"]["known_evidence_rank"],
-            arm_ranks["bm25_reranked"]["known_evidence_rank"],
-            arm_ranks["union_reranked"]["known_evidence_rank"],
+            *(arm_ranks[name]["known_evidence_rank"] for name in arms),
             sep=" | ",
         )
     if args.output is not None:

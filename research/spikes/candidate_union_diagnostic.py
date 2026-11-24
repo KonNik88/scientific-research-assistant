@@ -32,6 +32,15 @@ EXPECTED_HASHES = {
     "dense_large_v1.jsonl": (
         "c852713ef00c8d7646911f9d052960a185e12ac82edee803d36050bd687ea0f1"
     ),
+    "bm25_preprocessing_corpus22_v1.jsonl": (
+        "59029d0e17ca5af0603b04e5e49e04282ecd71afa3936d7b37e7b69c2c1cdbd3"
+    ),
+    "dense_corpus22_small_v1.jsonl": (
+        "c9b3528476191b606bd2e94692ac27c90836d43717ff44b8f43b1fa9b4c678d6"
+    ),
+    "dense_corpus22_large_v1.jsonl": (
+        "26a59096edb070c6fcffa233f753c4799ac4d61e2e51dca3942746b77a41f13d"
+    ),
 }
 METHODS = {
     "bm25": ("bm25",),
@@ -72,44 +81,78 @@ def main() -> None:
     parser.add_argument(
         "--output", type=Path, help="Optional non-overwriting JSONL export"
     )
+    parser.add_argument(
+        "--source-file",
+        action="append",
+        dest="source_files",
+        metavar="FILENAME",
+    )
+    parser.add_argument(
+        "--bm25-file",
+        default="bm25_preprocessing_v1.jsonl",
+    )
+    parser.add_argument(
+        "--small-file",
+        default="dense_baseline_v1.jsonl",
+    )
+    parser.add_argument(
+        "--large-file",
+        default="dense_large_v1.jsonl",
+    )
+    parser.add_argument(
+        "--include-top20",
+        action="store_true",
+        help="Additionally evaluate candidate pools at depth 20.",
+    )
     args = parser.parse_args()
     if args.output is not None and args.output.exists():
         parser.error(f"Output already exists: {args.output}")
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
+    k_values = (*K_VALUES, 20) if args.include_top20 else K_VALUES
 
-    for filename, expected in EXPECTED_HASHES.items():
+    for filename in (args.bm25_file, args.small_file, args.large_file):
+        expected = EXPECTED_HASHES.get(filename)
+        if expected is None:
+            raise ValueError(f"No pinned SHA-256 for input: {filename}")
         actual = sha256(RETRIEVAL_DIR / filename)
         if actual != expected:
             raise ValueError(f"SHA-256 mismatch for {filename}: {actual}")
 
     sources = [
-        row for filename in SOURCE_FILES for row in load_jsonl(DATA_DIR / filename)
+        row for filename in source_files for row in load_jsonl(DATA_DIR / filename)
     ]
     questions = load_jsonl(DATA_DIR / QA_FILE)
     source_ids = [row["source_id"] for row in sources]
     qa_ids = [qa["qa_id"] for qa in questions]
-    if len(source_ids) != 482 or len(set(source_ids)) != 482:
-        raise ValueError("Unexpected source count or duplicate source_id")
+    if len(source_ids) < max(k_values):
+        raise ValueError("Corpus is smaller than candidate depth")
+
+    if len(set(source_ids)) != len(source_ids):
+        raise ValueError("Duplicate source_id")
+
+    if tuple(source_files) == SOURCE_FILES and len(source_ids) != 482:
+        raise ValueError("Unexpected default corpus count")
     if len(qa_ids) != 35 or len(set(qa_ids)) != 35:
         raise ValueError("Unexpected QA count or duplicate qa_id")
     source_id_set = set(source_ids)
     qa_id_set = set(qa_ids)
     source_positions = {source_id: pos for pos, source_id in enumerate(source_ids)}
 
-    bm25_saved = rows_by_qa(RETRIEVAL_DIR / "bm25_preprocessing_v1.jsonl", qa_id_set)
-    small_saved = rows_by_qa(RETRIEVAL_DIR / "dense_baseline_v1.jsonl", qa_id_set)
-    large_saved = rows_by_qa(RETRIEVAL_DIR / "dense_large_v1.jsonl", qa_id_set)
+    bm25_saved = rows_by_qa(RETRIEVAL_DIR / args.bm25_file, qa_id_set)
+    small_saved = rows_by_qa(RETRIEVAL_DIR / args.small_file, qa_id_set)
+    large_saved = rows_by_qa(RETRIEVAL_DIR / args.large_file, qa_id_set)
 
     corpus = [preprocess(row["raw_latex"], "stop_stem") for row in sources]
     bm25 = BM25Okapi(corpus, k1=1.5, b=0.75, epsilon=0.25)
 
     coverage: dict[tuple[str, int], int] = {
-        (method, k): 0 for method in METHODS for k in K_VALUES
+        (method, k): 0 for method in METHODS for k in k_values
     }
     sizes: dict[tuple[str, int], list[int]] = {
-        (method, k): [] for method in METHODS for k in K_VALUES
+        (method, k): [] for method in METHODS for k in k_values
     }
     rescued: dict[tuple[str, int], list[str]] = {
-        (method, k): [] for method in METHODS for k in K_VALUES
+        (method, k): [] for method in METHODS for k in k_values
     }
     export_rows = []
 
@@ -144,8 +187,9 @@ def main() -> None:
             order = row["ranked_source_ids"]
             if (
                 row["known_evidence_source_id"] != evidence_id
-                or len(order) != 482
-                or len(set(order)) != 482
+                or row["question"] != qa["question"]
+                or len(order) != len(source_ids)
+                or len(set(order)) != len(source_ids)
                 or set(order) != source_id_set
                 or order.index(evidence_id) + 1 != row["known_evidence_rank"]
             ):
@@ -155,7 +199,7 @@ def main() -> None:
         candidates_by_k: dict[str, dict[str, list[str]]] = {}
         for method, members in METHODS.items():
             candidates_by_k[method] = {}
-            for k in K_VALUES:
+            for k in k_values:
                 candidate_ids = ordered_union(orders, members, k)
                 candidates_by_k[method][str(k)] = candidate_ids
                 hit = evidence_id in candidate_ids
@@ -178,10 +222,13 @@ def main() -> None:
             }
         )
 
-    print("Verified: 482 paragraphs, 35 QA, three frozen retrieval baselines")
+    print(
+        f"Verified: {len(sources)} paragraphs, "
+        f"{len(questions)} QA, three frozen retrieval baselines"
+    )
     print("Candidate identity: exact source_id; union order: BM25, small, large")
     print("Coverage: one known evidence per QA, not exhaustive relevance gold.\n")
-    for k in K_VALUES:
+    for k in k_values:
         print(f"=== TOP-{k} CANDIDATE UNION ===")
         print("method                hits/35   avg candidates   min-max   rescues")
         for method in METHODS:
@@ -197,10 +244,16 @@ def main() -> None:
         print()
 
     if (
-        coverage[("bm25", 10)] != 34
-        or coverage[("bge_small", 10)] != 32
-        or (coverage[("bge_large", 10)] != 31)
-        or coverage[("bm25_large", 10)] != 35
+        tuple(source_files) == SOURCE_FILES
+        and args.bm25_file == "bm25_preprocessing_v1.jsonl"
+        and args.small_file == "dense_baseline_v1.jsonl"
+        and args.large_file == "dense_large_v1.jsonl"
+        and (
+            coverage[("bm25", 10)] != 34
+            or coverage[("bge_small", 10)] != 32
+            or coverage[("bge_large", 10)] != 31
+            or coverage[("bm25_large", 10)] != 35
+        )
     ):
         raise ValueError("Pilot coverage does not match verified evidence ranks")
 
