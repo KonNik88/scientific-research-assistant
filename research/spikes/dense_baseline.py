@@ -46,6 +46,12 @@ EXPECTED_SHA256 = {
     "qa_combined_candidates_v2.jsonl": (
         "a380a375bb040ba60a42a89bf6863535a93fada7c600bb9c2038fa138dc800a4"
     ),
+    "source_paragraphs_depth1_batch01_v1.jsonl": (
+        "bd128e341836956db0e545f3f0de95ff48adf2432474e701131d0e133fd8d757"
+    ),
+    "source_paragraphs_depth1_batch02_v1.jsonl": (
+        "bac53ed3c6ed823c33b32b4851fd97b398754adce8fac1b2f5e166a7fe7a02d6"
+    ),
 }
 
 
@@ -63,6 +69,13 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embeddings-output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument(
+        "--source-file",
+        action="append",
+        dest="source_files",
+        metavar="FILENAME",
+        help="Source JSONL filename; repeat to select multiple files.",
+    )
     args = parser.parse_args()
     model_name, revision, dimension, batch_size = MODEL_SPECS[args.model]
 
@@ -74,19 +87,27 @@ def main() -> None:
         if path.exists():
             parser.error(f"Output already exists (refusing overwrite): {path}")
 
-    for filename, expected in EXPECTED_SHA256.items():
+    source_files = args.source_files if args.source_files is not None else SOURCE_FILES
+
+    for filename in (*source_files, QA_FILE):
+        expected = EXPECTED_SHA256.get(filename)
+        if expected is None:
+            raise ValueError(f"No pinned SHA-256 for input: {filename}")
+
         actual = sha256_file(DATA_DIR / filename)
         if actual != expected:
             raise ValueError(f"Input SHA-256 mismatch for {filename}: {actual}")
 
     sources = [
-        row for filename in SOURCE_FILES for row in load_jsonl(DATA_DIR / filename)
+        row for filename in source_files for row in load_jsonl(DATA_DIR / filename)
     ]
     questions = load_jsonl(DATA_DIR / QA_FILE)
     source_ids = [row["source_id"] for row in sources]
     qa_ids = [row["qa_id"] for row in questions]
-    if len(sources) != 482 or len(questions) != 35:
+    if not sources or len(questions) != 35:
         raise ValueError("Unexpected corpus or QA count")
+    if args.source_files is None and len(sources) != 482:
+        raise ValueError("Unexpected default corpus count")
     if len(set(source_ids)) != len(source_ids) or len(set(qa_ids)) != len(qa_ids):
         raise ValueError("Duplicate source_id or qa_id")
     source_positions = {source_id: i for i, source_id in enumerate(source_ids)}
@@ -143,8 +164,8 @@ def main() -> None:
         show_progress_bar=True,
         prompt="",
     )
-    if doc_embeddings.shape != (482, dimension) or query_embeddings.shape != (
-        35,
+    if doc_embeddings.shape != (len(sources), dimension) or query_embeddings.shape != (
+        len(questions),
         dimension,
     ):
         raise ValueError("Unexpected embedding matrix shapes")
