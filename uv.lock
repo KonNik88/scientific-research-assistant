@@ -939,10 +939,13 @@ name = "scientific-research-assistant"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numpy" },
     { name = "pydantic" },
     { name = "pylatexenc" },
     { name = "rank-bm25" },
+    { name = "sentence-transformers" },
     { name = "snowballstemmer" },
+    { name = "torch" },
 ]
 
 [package.dev-dependencies]
@@ -952,16 +955,17 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
-    { name = "sentence-transformers" },
-    { name = "torch" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "numpy", specifier = "==2.5.4" },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pylatexenc", specifier = "==2.11" },
     { name = "rank-bm25", specifier = "==0.2.2" },
+    { name = "sentence-transformers", specifier = "==6.3.0" },
     { name = "snowballstemmer", specifier = "==3.1.1" },
+    { name = "torch", specifier = "==2.15.0+cu134", index = "https://download.pytorch.org/whl/cu134" },
 ]
 
 [package.metadata.requires-dev]
@@ -971,8 +975,6 @@ dev = [
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "ruff", specifier = ">=0.16.9" },
-    { name = "sentence-transformers", specifier = "==6.3.0" },
-    { name = "torch", specifier = "==2.15.0+cu134", index = "https://download.pytorch.org/whl/cu134" },
 ]
 
 [[package]]
