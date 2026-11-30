@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
+
+from sra.lexical import ranked_indices as ranked_indices
+from sra.lexical import tokenize as tokenize
 
 DATA_DIR = Path("research/data/qa_pilot")
 
@@ -18,22 +19,6 @@ SOURCE_FILES = (
     "source_paragraphs_research08_5b.jsonl",
 )
 QA_FILE = "qa_combined_candidates_v2.jsonl"
-
-TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
-
-
-def tokenize(text: str) -> list[str]:
-    return TOKEN_PATTERN.findall(text.lower())
-
-
-def ranked_indices(
-    scores: Sequence[float],
-    source_ids: Sequence[str],
-) -> list[int]:
-    return sorted(
-        range(len(source_ids)),
-        key=lambda index: (-float(scores[index]), source_ids[index]),
-    )
 
 
 def reciprocal_rank_at_k(rank: int, k: int) -> float:

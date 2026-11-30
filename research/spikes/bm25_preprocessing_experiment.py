@@ -6,7 +6,6 @@ import argparse
 import json
 from pathlib import Path
 
-import snowballstemmer  # type: ignore[import-untyped]
 from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
 
 from research.spikes.bm25_baseline import (
@@ -16,60 +15,9 @@ from research.spikes.bm25_baseline import (
     load_jsonl,
     ranked_indices,
     reciprocal_rank_at_k,
-    tokenize,
 )
-
-STOP_WORDS = frozenset(
-    {
-        "a",
-        "an",
-        "the",
-        "and",
-        "of",
-        "to",
-        "in",
-        "on",
-        "at",
-        "by",
-        "for",
-        "from",
-        "with",
-        "as",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "being",
-        "it",
-        "its",
-        "that",
-        "this",
-        "these",
-        "those",
-    }
-)
-
-STEMMER = snowballstemmer.stemmer("english")
-MODES = ("baseline", "stop", "stem", "stop_stem")
-
-
-def preprocess(text: str, mode: str) -> list[str]:
-    if mode not in MODES:
-        raise ValueError(f"Unknown preprocessing mode: {mode}")
-
-    tokens = tokenize(text)
-
-    if mode in ("stop", "stop_stem"):
-        tokens = [token for token in tokens if token not in STOP_WORDS]
-
-    if mode in ("stem", "stop_stem"):
-        tokens = [
-            STEMMER.stemWord(token) if token.isalpha() else token for token in tokens
-        ]
-
-    return tokens
+from sra.lexical import MODES as MODES
+from sra.lexical import preprocess as preprocess
 
 
 def main() -> None:
