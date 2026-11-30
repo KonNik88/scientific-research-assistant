@@ -4,7 +4,15 @@
 
 A master's annual research project exploring how to search and answer questions across a scientific paper **and the publications it cites**, while preserving verifiable evidence and its original source.
 
-> **Project status — November 2026:** The arXiv acquisition and citation-neighborhood pilot and a provenance-preserving LaTeX extraction prototype are available. **Research 08.5b** includes exploratory analysis of **482 source paragraphs from 7 papers** and a versioned **35-candidate question–answer–evidence pilot dataset**. The QA reviews are assistant-preliminary, not independent gold labels. Retrieval benchmarks, RAG, and the application layer are not yet implemented.
+> **Project status — November 2026:** Research prototypes for arXiv acquisition,
+> citation-neighborhood construction, provenance-preserving TeX extraction and
+> lexical/dense/hybrid retrieval with cross-encoder reranking are implemented.
+> The current corpus contains 1,403 paragraphs from 22 papers. Evaluation uses
+> 35 exploratory QA candidates from seven papers. Independent relevance labels,
+> task-specific neural fine-tuning, the inference service and grounded answer
+> generation remain pending.
+
+**Latest research summary:** [Checkpoint 3 — Retrieval experiments](research/reports/ml_checkpoint3_summary_v1.md).
 
 ## Overview
 
@@ -19,7 +27,7 @@ The envisioned system will:
 3. resolve bibliographic references to real publications, retaining unresolved cases explicitly;
 4. acquire available cited papers and build a **depth-1 citation neighborhood**;
 5. extract structured scientific content with traceable source positions;
-6. generate and validate a question–answer–evidence dataset;
+6. build and evaluate a question–answer–evidence dataset;
 7. compare lexical, dense, hybrid, and reranked retrieval;
 8. generate answers grounded in retrieved passages, with verifiable citations.
 
@@ -27,265 +35,213 @@ This is an **independent project**, with possible future integration into [ML Re
 
 ## Problem
 
-A typical literature-reading workflow is:
+A scientific claim may depend on a method, equation or experiment described in a
+cited publication. Following references and locating the relevant passages is
+costly. The research challenge is not just generating a fluent answer, but
+finding the right evidence, preserving its origin, and measuring whether it
+supports the answer.
 
-```text
-read a paper
-    ↓
-follow a citation
-    ↓
-open the referenced paper
-    ↓
-find the relevant passage
-    ↓
-reconstruct the context
-    ↓
-return to the original paper
-```
-
-The cost increases when several cited works must be investigated. The research challenge is not just generating a fluent answer, but **finding the right scientific evidence, preserving its origin, and measuring whether the evidence supports the answer**.
-
-## Proposed System
+## Architecture
 
 ```mermaid
 flowchart TD
-    A[Seed scientific paper] --> B[Paper and source acquisition]
-    B --> C[Full-text and bibliography extraction]
-    C --> D[Structured scientific blocks]
-    C --> E[Reference observations]
-    E --> F[Citation resolution]
-    F --> G[Available cited papers: depth 1]
-    D --> H[Local citation-aware corpus]
+    A[Seed scientific paper] --> B[Source and bibliography acquisition]
+    B --> C[Reference resolution and depth-1 acquisition]
+    B --> D[Structured TeX extraction]
+    C --> D
+    D --> E[Source paragraphs and provenance]
+    E --> F[BM25 Stop/Stem]
+    E --> G[BGE dense retrieval]
+    F --> H[Candidate union]
     G --> H
-    H --> I[Passages and indexes]
-    I --> J[BM25 baseline]
-    I --> K[Dense bi-encoder]
-    J --> L[Hybrid retrieval]
-    K --> L
-    L --> M[Cross-encoder reranking]
-    M --> N[Evidence passages]
-    N --> O[LLM / RAG]
-    O --> P[Grounded answer with sources]
-
-    H -.-> Q[QA and evidence dataset]
-    Q -.-> R[Retrieval and RAG evaluation]
-    P -.-> R
+    H --> I[Cross-encoder reranking]
+    I --> J[Ranked passages with provenance]
+    J -.-> K[Grounded answer generation - planned]
+    E -.-> L[QA and evidence dataset]
+    L -.-> M[Retrieval evaluation]
+    J -.-> M
 ```
 
-The diagram describes the **target architecture**, not a fully delivered application. The presently implemented research covers ingestion, reference handling, structured TeX extraction, and pilot QA generation/curation.
-
-## Research Approach
-
-### 1. Source-first scientific document processing
-
-The first research path uses arXiv source archives (`.tex`, `.bib`, `.bbl`, and related files) rather than treating every article as unstructured PDF text.
-
-The approach is **source-first, not source-only**: PDF parsing is an explicit fallback for unavailable or unusable LaTeX sources. Candidate PDF tools may be evaluated against the same documents before a choice is made.
-
-The parser preserves original LaTeX and its source location instead of applying irreversible cleanup during extraction. It does **not** compile or execute third-party TeX.
-
-### 2. Citation-aware corpus
-
-A seed paper and its directly cited works form the initial **depth-1** neighborhood. Bibliography entries, observed in-text citations, resolved publication identities, and directed citation edges are distinct concepts.
-
-Unresolved references and unavailable artifacts remain visible in acquisition manifests; they are not silently dropped or assigned guessed identities.
-
-### 3. Question–answer–evidence dataset
-
-For every paper with sufficiently usable content, the planned dataset-generation step targets **at least five meaningful questions**, each accompanied by an answer and precise supporting evidence.
-
-The dataset must retain paper identity, source location, generation metadata, and validation status. Automatic format checks and manual review of a sample are required before freezing an evaluation set. LLM-generated questions are **not automatically gold-standard labels**.
-
-The current exploratory pilot meets the five-per-paper target across seven
-publications. Its 35 QA candidates refer to 30 distinct extracted paragraphs.
-Evidence coordinates, generation provenance, preliminary review decisions,
-and versioned inputs are retained. This small pilot is **not** a frozen
-retrieval benchmark. See [Research 08.5b EDA](research/reports/research08_5b_eda.md).
-
-### 4. Retrieval experiments
-
-A fixed evaluation corpus will be used to compare:
-
-| Configuration | Role |
-|---|---|
-| BM25 | Interpretable lexical baseline |
-| Bi-encoder / dense retrieval | Semantic passage retrieval |
-| Hybrid retrieval | Fusion of lexical and dense candidates |
-| Hybrid + cross-encoder | Reranking of retrieved evidence |
-
-Planned measures include **Hit@k / Recall@k, MRR, nDCG@k, and latency**, chosen according to the number and completeness of relevance judgments. Document-level and passage-level evidence retrieval will be evaluated separately where appropriate.
-
-Data splits should avoid leakage between questions originating from the same publication or closely related publications.
-
-### 5. Evidence-grounded RAG
-
-RAG is built **on top of evaluated retrieval**, rather than used to replace it. A successful answer should identify its supporting papers and passages and allow the evidence to be inspected.
-
-Planned evaluation includes answer correctness, completeness, groundedness, and **citation attribution**: whether each cited fragment actually supports the corresponding claim. Insufficient evidence should be handled explicitly.
-
----
+Solid arrows represent the research-stage data flow, not a deployed application.
+The planned inference service will query a prepared corpus; acquisition and index
+updates will be integrated separately. Citation links currently guide corpus
+construction, not retrieval ranking. Equal-weight RRF is retained as an
+experimental comparator rather than part of the selected retrieval pipeline.
 
 ## Current Implementation
 
-The following describes the **research prototype**, not production-ready ingestion or a deployed RAG service.
+### Scientific sources and extraction
 
-### Pilot citation corpus
+The initial seed is [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+(`1706.03762v7`). Its bibliography contains 40 entries, of which 22 have explicit
+arXiv identifiers. Metadata and cached source artifacts were verified for all
+22 identified references. Of these, 21 are suitable for the current TeX pipeline;
+one requires a PDF fallback. The remaining 18 bibliography entries are not
+necessarily unresolvable.
 
-The initial seed is **[Attention Is All You Need](https://arxiv.org/abs/1706.03762)** (`1706.03762v7`). The pilot produced:
+The source-first approach uses arXiv archives rather than treating all papers
+as unstructured PDF text. The extraction prototype supports:
 
-| Item | Observed result |
-|---|---:|
-| Seed bibliography entries | 40 |
-| References with explicitly extracted arXiv IDs | 22 |
-| Other bibliography entries without an extracted arXiv ID | 18 |
-| Verified arXiv metadata for identified references | 22 / 22 |
-| Cached source artifacts for identified references | 22 / 22 |
-| Sources suitable for the current TeX-assembly experiment | 21 |
-| Source requiring a PDF fallback | 1 |
+- static `\input` / `\include` assembly with original file offsets;
+- section headings, paragraphs, display mathematics, tables, figures and lists;
+- bibliography, citation observations, reference identifiers and metadata;
+- provenance through versioned paper IDs, source hashes, assembled offsets,
+  source spans and original `raw_latex`.
 
-The 18 entries without extracted arXiv IDs are **not necessarily unresolvable**; identifying them through DOI, title, or external metadata remains a separate task.
+The prototype does not compile or execute third-party TeX. Preserving a table or
+formula as a block does not imply semantic understanding of its contents. The
+current retrieval corpus consists of paragraphs, not all extracted block types.
 
-The local source cache and manifests use versioned arXiv identifiers and retain provenance/checksum information. Large input archives are deliberately excluded from Git.
+### Corpus and QA pilot
 
-### Structured TeX extraction — Research 06
+| Data | Original pilot | Expanded corpus |
+|---|---:|---:|
+| Papers | 7 | 22 |
+| Source paragraphs | 482 | 1,403 |
+| QA candidates | 35 | 35 |
+| Papers represented by QA | 7 | 7 |
+| Distinct nominated evidence paragraphs | 30 | 30 |
 
-The active branch `feat/structured-tex-extraction` contains a sequence of incremental parsing experiments:
+The expansion adds 921 paragraphs from 15 papers without modifying the original
+records or QA candidates. All 1,403 source IDs are unique. The QA records retain
+answers, evidence quotes, source coordinates and generation/review metadata.
 
-| Research stage | Implemented capability |
+The versioned [QA pilot](research/data/qa_pilot/qa_combined_candidates_v2.jsonl)
+is technically validated but is not an independently adjudicated gold benchmark.
+It serves as an exploratory development set. See
+[Research 08.5b EDA](research/reports/research08_5b_eda.md) and
+[Corpus expansion](research/reports/corpus_expansion_v1.md).
+
+### Retrieval experiments
+
+| Method | Implementation |
 |---|---|
-| **06a** | Reassemble multi-file TeX documents by expanding static `\input` / `\include`, preserving original file offsets |
-| **06b.1 / 06c.2** | Extract `section`, `subsection`, `subsubsection`, and `paragraph` headings with source positions |
-| **06b.2** | Extract raw paragraphs without splitting at citations, inline mathematics, or formatting commands |
-| **06b.3** | Preserve the order of paragraphs and display-math blocks |
-| **06c.1** | Preserve whole tables and figures, including their nested LaTeX content |
-| **06c.3** | Support explicitly configured, source-verified paired math macros |
-| **06c.4** | Preserve `itemize` and `enumerate` lists as complete blocks, including nested items |
+| Lexical | BM25Okapi; raw, stopword removal, Snowball stemming and combined preprocessing |
+| Dense | BAAI/bge-small-en-v1.5 and BAAI/bge-large-en-v1.5; normalized embeddings and exact NumPy search |
+| Fusion | Equal-weight Reciprocal Rank Fusion (RRF) |
+| Candidate generation | Union of lexical and dense top-k results, deduplicated by source ID |
+| Reranking | BAAI/bge-reranker-base cross-encoder |
 
-Core research modules:
+The experiments use fixed inputs, model revisions and preserved output artifacts.
+The neural models are pretrained; no task-specific neural fine-tuning has been
+performed.
 
-```text
-research/spikes/
-├── assemble_tex_document.py
-├── extract_section_headings.py
-├── extract_raw_paragraphs.py
-└── extract_mixed_blocks.py
-```
+## Selected Retrieval Results
 
-Additional spikes handle arXiv source inspection, TeX bibliography and citation extraction, reference identifiers, metadata, and depth-1 acquisition.
+Expanded corpus: 1,403 paragraphs, 35 questions. Hit@k is the number of questions
+whose nominated evidence appears within the first k results, out of 35.
 
-The current block representation includes:
+| Method | Hit@1 | Hit@5 | Hit@10 | MRR@10 |
+|---|---:|---:|---:|---:|
+| Raw BM25 | 19 | 30 | 31 | 0.6860 |
+| BM25 Stop/Stem | 27 | 32 | 34 | 0.8338 |
+| BGE-small | 17 | 26 | 31 | 0.6057 |
+| BGE-large | 20 | 26 | 30 | 0.6436 |
+| RRF Large | 23 | 32 | 33 | 0.7552 |
+| BM25-10 + CE | 27 | 34 | 34 | 0.8533 |
+| BM25 + BGE-large (10+10) + CE | 27 | 33 | 35 | 0.8524 |
 
-- **`RawParagraph`** — verbatim text, with inline math and citations retained;
-- **`RawMathBlock`** — display mathematics (`equation`, `align`, variants, and source-verified macro pairs);
-- **`RawFloatBlock`** — complete `table`, `table*`, `figure`, `figure*`, or `wrapfigure` environments;
-- **`RawListBlock`** — complete `itemize` or `enumerate` environments.
+CE denotes cross-encoder reranking. The depths 10 and 10+10 refer to the number
+of candidates from each retriever before deduplication and reranking.
 
-Each extracted block retains its **assembled-document offsets**, **raw LaTeX**, and one or more **source spans** referring back to the original TeX files. Multiple source spans are necessary when a block crosses an included-file boundary.
+- Stop/stem preprocessing improves the lexical baseline and outperforms both
+  standalone dense models on this pilot.
+- Expansion tests competition from additional documents, not generalization to
+  new questions or scientific domains.
+- Equal-weight RRF underperforms BM25 Stop/Stem by MRR@10. Dense retrieval still
+  contributes complementary candidates that lexical retrieval misses.
+- Reranking improves MRR@10 over the lexical baseline. Increasing the candidate
+  depth from 10 to 20 does not improve MRR@10 in the tested configurations.
 
-**Important distinction:** preserving a table or figure as LaTeX does not yet mean that table cells, figure pixels, captions, and linked graphics have been semantically extracted. Those are future parsing layers.
+The provisional service configuration is BM25 Stop/Stem top-10 + BGE-large
+top-10 + candidate union + CE. BM25-10 + CE remains a simpler comparator and
+resource-conscious alternative. Their observed MRR difference does not establish
+statistical superiority.
 
-### Corpus research results
+See the [ML checkpoint summary](research/reports/ml_checkpoint3_summary_v1.md)
+for all 14 expanded-corpus configurations, historical comparisons, failure cases
+and links to detailed reproduction commands.
 
-An initial survey of **21 assembled TeX documents** parsed successfully and observed:
+## Known Limitations
 
-- **803** LaTeX environment occurrences, including nested occurrences;
-- **38** distinct environment types;
-- common scientific constructs such as `equation`, `align`, `table`, `figure`, `tabular`, and lists;
-- nested structures including `table → center → tabular` and `equation → split`.
-
-An earlier section-level diagnostic returned **346 successful sections out of 392 attempted (88.3%)**. This is a **historical baseline**, measured *before* later support for `paragraph` headings, paired math macros, and lists. Its denominator and outcome must be recalculated after those changes.
-
-A source-defined macro case in the Layer Normalization paper was resolved by verifying the definition in `macros.tex` and preserving **19 occurrences of `\bea … \eea`** as complete, traceable math blocks. This is an **explicit opt-in mapping**, not general LaTeX macro expansion.
-
-The November 3 development snapshot comprised **326 passing tests** with Ruff,
-strict mypy, and pre-commit checks passing. On November 4, 2026, the full test suite passed with
-329 tests in 3.26 seconds. Ruff formatting and linting
-checks, as well as mypy checks for the modified source
-and test files, also passed.
-
-### Known limitations
-
-- Full-document **content coverage has not yet been demonstrated**. Parsing an AST, completing a section without exceptions, and preserving all scientific information are different quality criteria.
-- Some constructs still require investigation, including `eqnarray`, mathematical or layout wrappers such as `small`, `multicols`, and `landscape`, and specialized environments.
-- Captions, table cells, figure assets, individual list items, and section-label links are not yet separate semantic objects.
-- The current pipeline preserves TeX syntax; it does not yet produce normalized text and stable retrieval chunks across the entire corpus.
-- The PDF-wrapper case still needs a fallback pathway.
-- The current QA dataset is a small, assistant-reviewed **candidate pilot**;
-  there is no independently adjudicated gold benchmark or evaluated train/test split.
-- No BM25/dense evaluation, RAG answering, or user-facing application is delivered yet.
-
-Unsupported constructs should produce an explicit diagnostic rather than disappearing silently.
-
----
+- The QA pilot is small, partly generated from known source passages and not
+  independently adjudicated. It has been used for model selection; no held-out
+  test set is available.
+- One nominated paragraph per question is not an exhaustive relevance judgment.
+  Hit@10 of 35/35 does not imply complete retrieval or answer correctness.
+- The current corpus is narrow in scientific scope. Raw LaTeX comments, macros
+  and context-dependent fragments may affect retrieval. Full scientific-content
+  coverage and semantic table/figure extraction have not been established.
+- PDF fallback, unified ingestion for new papers, structure-aware passages,
+  citation-aware ranking and evidence sufficiency assessment remain research tasks.
+- The HTTP API and grounded answer generation are not yet implemented.
+  Reranker scores are not calibrated probabilities of evidence sufficiency.
 
 ## Engineering and Reproducibility
 
-### Current tooling
+### Tooling and repository organization
 
-- Python **3.12** and **uv**;
-- `pylatexenc` for research-stage LaTeX syntax parsing;
-- Ruff formatting and linting;
-- strict mypy type checking;
-- pytest and pytest-cov;
-- pre-commit and GitHub Actions.
-
-### Repository organization
+Python 3.12, uv, pylatexenc, rank-bm25, Snowball stemming, NumPy,
+Sentence Transformers, PyTorch, Pydantic, Ruff, strict mypy, pytest,
+pre-commit and GitHub Actions.
 
 ```text
 scientific-research-assistant/
-├── .github/workflows/      # CI
-├── docs/                   # plans and research decisions, as added
+├── .github/workflows/       # CI
 ├── research/
-│   ├── spikes/             # experimental acquisition/parsing modules
-│   ├── reports/            # exploratory analysis and research reports
-│   └── data/               # mostly Git-ignored; selected QA JSONL are versioned
-├── src/                    # reserved for stabilized application modules
-├── tests/                  # offline regression tests
+│   ├── spikes/              # acquisition, extraction, QA and retrieval experiments
+│   ├── prompts/             # QA-generation prompts
+│   ├── reports/             # research reports and reproduction instructions
+│   └── data/                # selected versioned source/QA/retrieval artifacts
+├── src/                     # reserved for stabilized application modules
+├── tests/                   # offline regression tests
 ├── pyproject.toml
 ├── uv.lock
 └── README.md
 ```
 
-This is a **logical layout**; the exact files and directories in a checkout depend on its current branch and development stage. The `research/data/arxiv/` corpus is local data, **not included in the repository**.
+Original arXiv archives under `research/data/arxiv/` and model weights are not
+versioned. The repository retains selected source and QA JSONL, retrieval
+outputs and four document/query embedding NPZ artifacts.
 
 ### Set up and run checks
 
-```bash
-uv sync
-uv run ruff format --check research tests
-uv run ruff check research tests
-uv run mypy research tests
-uv run python -m pytest -q
-```
-
-To format files before checking:
+From the repository root, with uv installed:
 
 ```bash
-uv run ruff format research tests
+uv sync --locked --dev
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy research/spikes tests
+uv run --locked python -m pytest -q
 ```
 
-For the research experiments, cached arXiv source archives must already be present locally. For example, after obtaining the corresponding source artifact:
+The current lock pins CUDA-enabled PyTorch (cu134). The recorded local inference
+experiments use Windows and an NVIDIA RTX 2070 SUPER. Platform compatibility and
+CPU deployment requirements should be checked separately before deployment.
+The regression suite is intended to run without downloading model weights or
+performing real GPU inference. At commit `5c88b81`, the local checks passed:
+358 tests, Ruff lint/format and strict mypy.
+
+### Reproduce an experiment
+
+For example, reproduce the raw BM25 baseline on the expanded corpus using the
+versioned input artifacts, without downloading arXiv archives or neural weights:
 
 ```bash
-uv run python -m research.spikes.assemble_tex_document \
-  1409.0473v7 --main-tex search.tex
+uv run --locked python -m research.spikes.bm25_baseline \
+  --source-file source_paragraphs.jsonl \
+  --source-file source_paragraphs_research08_5b.jsonl \
+  --source-file source_paragraphs_depth1_batch01_v1.jsonl \
+  --source-file source_paragraphs_depth1_batch02_v1.jsonl \
+  --output research/data/retrieval/bm25_corpus22_reproduced.jsonl
 ```
 
-The repository does **not** require compiling untrusted TeX to run its parsing experiments. Network-dependent collection is kept separate from offline regression tests.
-
-To reproduce the current 35-record QA pilot from its preserved inputs:
-
-```bash
-uv run --locked python -m research.spikes.assemble_qa_dataset \
-  --include-manual-topup \
-  --data-dir research/data/qa_pilot \
-  --output research/data/qa_pilot/qa_combined_candidates_v2_reproduced.jsonl
-```
-
-The output path must not exist beforehand. Without
-`--include-manual-topup`, the original 32-record v1 dataset remains
-reproducible. Rebuilding assembled QA does not reproduce the stochastic
-original LLM generations.
+The output path must not exist. Use fresh paths when reproducing experiments;
+do not overwrite historical artifacts. Dense and CE reproduction requires the
+corresponding pretrained weights and compatible hardware/software. The detailed
+[research reports](research/reports/ml_checkpoint3_summary_v1.md#9-detailed-research-reports)
+contain input hashes, model revisions, commands and output diagnostics.
 
 ### Research principles
 
@@ -296,50 +252,34 @@ original LLM generations.
 5. **Grow from the corpus.** Inspect real failure cases before extending LaTeX handling; avoid building a full TeX interpreter.
 6. **Keep artifacts reproducible.** Record inputs, hashes, parser versions, settings, and evaluation runs.
 
----
-
 ## Roadmap
 
-These are **internal technical milestones**, not a claim about the university's official checkpoint dates.
+| Phase | Status |
+|---|---|
+| Source acquisition and depth-1 citation neighborhood | Pilot implemented |
+| Structured TeX extraction and provenance | Research prototype implemented; coverage and PDF fallback pending |
+| Paragraph corpus and QA pilot | 22 papers / 1,403 paragraphs; 35 QA candidates; independent labels pending |
+| BM25, dense, RRF and cross-encoder experiments | Exploratory evaluation completed |
+| Runtime retrieval and FastAPI | Next engineering milestone |
+| Independent benchmark and structure-aware retrieval | Planned research |
+| Integrated ingestion and citation-aware ranking | Planned |
+| Metric learning | Planned after suitable training and evaluation data |
+| Evidence-grounded RAG | Planned |
 
-| Phase | Planned deliverable | Status |
-|---|---|---|
-| Foundation | Independent repository, tooling, tests, CI, documented scope | **Completed** |
-| Reference and arXiv source pilot | Seed bibliography, metadata checks, source archive acquisition, depth-1 manifest | **Pilot completed** |
-| Structured document extraction | TeX assembly, headings, paragraphs, math, figures, tables, lists and provenance | **Research in progress** |
-| Coverage and PDF fallback | Whole-document accounting, unsupported syntax, PDF-based extraction path | **Next** |
-| Unified corpus and chunks | Stable document/block/chunk IDs and reproducible indexing input | Planned |
-| QA/evidence dataset | ≥5 questions per usable paper, automated checks, manual review, frozen split | **35-candidate pilot; independent review/split pending** |
-| BM25 baseline | First passage/document retrieval benchmark | Planned |
-| Dense and hybrid retrieval | Bi-encoder, embeddings, fusion and comparative evaluation | Planned |
-| Cross-encoder reranking | Reranked retrieval and latency/quality ablations | Planned |
-| Evidence-grounded RAG | Answers with inspectable paper/passages and attribution evaluation | Planned |
-| Application and final report | Minimal API/UI, reproducible demo, limitations and results | Planned |
-
-### Next research task
-
-**Research 08.5b — finalize exploratory corpus and QA analysis for the November 10 checkpoint:**
-
-1. verify the 35-candidate dataset, its evidence alignment, review provenance,
-   checksum, and reproducibility;
-2. finalize the EDA of 482 source paragraphs, QA-generation experiments,
-   error examples, and limitations;
-3. run the full locked test suite and static checks;
-4. inspect the code and prepare a concise research summary for the supervisor.
-
-The earlier full-corpus extraction coverage diagnostic remains a future
-research task. Current priorities are **transparent evidence quality and
-reproducibility**, not adding unrelated infrastructure before the checkpoint.
-
----
+The runtime will be built incrementally: BM25, BM25 + CE, dense query encoding
+with validated document embeddings, hybrid candidate union + CE, then FastAPI.
+It will accept new questions and return ranked evidence with provenance without
+using QA labels or cached question rankings. Ingestion and corpus updates remain
+separate integration tasks.
 
 ## Project Scope and Non-goals
 
-The initial deliverable focuses on one seed paper, its **direct citation neighborhood**, verifiable scientific evidence, and measured retrieval quality.
-
-It does **not** initially require a distributed search engine, generalized multi-hop GraphRAG, autonomous agents, Kubernetes, Kafka, Airflow, a multi-user SaaS platform, or a universal parser for every scientific document format.
-
-An expanded citation graph, additional metadata providers, hard-negative mining, or a public dataset/model may be explored **after** the core pipeline has been evaluated.
+The initial deliverable focuses on a seed paper and its direct citation
+neighborhood, verifiable scientific evidence and measured retrieval quality.
+It does not initially require a distributed search engine, vector database,
+generalized GraphRAG, autonomous agents, Kubernetes or a universal document
+parser. New infrastructure should address demonstrated research or engineering
+needs.
 
 ## Relation to ML Research Radar
 
