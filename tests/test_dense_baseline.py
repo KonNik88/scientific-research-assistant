@@ -3,8 +3,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
-from research.spikes import dense_baseline
+from research.spikes import dense_baseline, dense_large_diagnostic
 from research.spikes.bm25_baseline import QA_FILE, SOURCE_FILES, load_jsonl
 
 
@@ -73,3 +74,37 @@ def test_source_file_selection(
     assert [name for name, _ in loaded] == expected_files
     assert sum(count for _, count in loaded[:-1]) == expected_count
     assert loaded[-1][1] == 35
+
+
+def test_historical_diagnostic_checks_only_used_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[str] = []
+
+    def tracked_hash(path: Path) -> str:
+        checked.append(path.name)
+        return dense_baseline.EXPECTED_SHA256[path.name]
+
+    def stop_before_loading(path: Path) -> list[dict[str, Any]]:
+        raise RuntimeError("Data loading disabled in test")
+
+    monkeypatch.setattr(
+        torch.cuda,
+        "is_available",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        dense_large_diagnostic,
+        "sha256_file",
+        tracked_hash,
+    )
+    monkeypatch.setattr(
+        dense_large_diagnostic,
+        "load_jsonl",
+        stop_before_loading,
+    )
+
+    with pytest.raises(RuntimeError, match="Data loading disabled"):
+        dense_large_diagnostic.main()
+
+    assert checked == [*SOURCE_FILES, QA_FILE]

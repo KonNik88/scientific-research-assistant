@@ -39,7 +39,8 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable in the current uv environment")
 
-    for name, expected in EXPECTED_SHA256.items():
+    for name in (*SOURCE_FILES, QA_FILE):
+        expected = EXPECTED_SHA256[name]
         actual = sha256_file(DATA_DIR / name)
         if actual != expected:
             raise ValueError(f"Input hash mismatch: {name}: {actual}")
