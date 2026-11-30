@@ -37,7 +37,7 @@ jobs:
         run: uv run --locked ruff check --output-format=github .
 
       - name: Type checking
-        run: uv run --locked mypy research/spikes tests
+        run: uv run --locked mypy src research/spikes tests
 
       - name: Run tests
-        run: uv run --locked mypy src research/spikes tests
+        run: uv run --locked python -m pytest -q
