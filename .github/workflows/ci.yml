@@ -31,7 +31,13 @@ jobs:
         run: uv sync --locked --dev
 
       - name: Check formatting
-        run: uv run ruff format --check .
+        run: uv run --locked ruff format --check .
 
       - name: Lint
-        run: uv run ruff check --output-format=github .
+        run: uv run --locked ruff check --output-format=github .
+
+      - name: Type checking
+        run: uv run --locked mypy research/spikes tests
+
+      - name: Run tests
+        run: uv run --locked python -m pytest -q

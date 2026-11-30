@@ -8,11 +8,20 @@ authors = [
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "pydantic>=2,<3",
     "pylatexenc==2.11",
+    "rank-bm25==0.2.2",
 ]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu134" }
+
+[[tool.uv.index]]
+name = "pytorch-cu134"
+url = "https://download.pytorch.org/whl/cu134"
 
 [dependency-groups]
 dev = [
@@ -21,6 +30,9 @@ dev = [
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.16.9",
+    "sentence-transformers==6.3.0",
+    "snowballstemmer==3.1.1",
+    "torch==2.15.0+cu134",
 ]
 
 [tool.ruff]
