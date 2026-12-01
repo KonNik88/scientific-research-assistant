@@ -19,6 +19,8 @@ from research.spikes.bm25_baseline import (
     ranked_indices,
     reciprocal_rank_at_k,
 )
+from sra.dense import BATCH_SIZE, EMBEDDING_DIM, MAX_LENGTH, MODEL_NAME, MODEL_REVISION
+from sra.dense import QUERY_PREFIX as QUERY_PREFIX
 
 MODEL_SPECS = {
     "small": (
@@ -28,14 +30,13 @@ MODEL_SPECS = {
         16,
     ),
     "large": (
-        "BAAI/bge-large-en-v1.5",
-        "d4aa6901d3a41ba39fb536a557fa166f842b0e09",
-        1024,
-        4,
+        MODEL_NAME,
+        MODEL_REVISION,
+        EMBEDDING_DIM,
+        BATCH_SIZE,
     ),
 }
-QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
-MAX_TOKENS = 512
+MAX_TOKENS = MAX_LENGTH
 EXPECTED_SHA256 = {
     "source_paragraphs.jsonl": (
         "99a144d1f2f0b8897d9a12fd0d581999b54070c7c3c12f43a6ee0955f4617963"
