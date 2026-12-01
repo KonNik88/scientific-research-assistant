@@ -8,13 +8,21 @@ authors = [
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "numpy==2.5.4",
     "pydantic>=2,<3",
     "pylatexenc==2.11",
     "rank-bm25==0.2.2",
+    "sentence-transformers==6.3.0",
+    "snowballstemmer==3.1.1",
+    "torch==2.15.0+cu134",
 ]
 
-[tool.uv]
-package = false
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu134" }
@@ -30,9 +38,6 @@ dev = [
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.16.9",
-    "sentence-transformers==6.3.0",
-    "snowballstemmer==3.1.1",
-    "torch==2.15.0+cu134",
 ]
 
 [tool.ruff]

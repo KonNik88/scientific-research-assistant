@@ -13,7 +13,6 @@ from statistics import mean
 from time import perf_counter
 from typing import Any
 
-import numpy as np
 import torch
 from huggingface_hub import model_info
 from sentence_transformers import CrossEncoder
@@ -24,6 +23,7 @@ from research.spikes.bm25_baseline import (
     SOURCE_FILES,
     load_jsonl,
 )
+from sra.reranking import MAX_LENGTH, MODEL_NAME, predict_scores
 
 RETRIEVAL_DIR = Path("research/data/retrieval")
 CANDIDATE_FILE = RETRIEVAL_DIR / "candidate_union_v1.jsonl"
@@ -34,9 +34,6 @@ CANDIDATE_HASHES = {
         "ba83aa54d9a38c329c09075b44f86ac8dcc0fe4388e7fe70b8756e83972f2297"
     ),
 }
-MODEL_NAME = "BAAI/bge-reranker-base"
-MAX_LENGTH = 512
-BATCH_SIZE = 4
 CANDIDATE_K = 10  # Depth for EACH first-stage retriever
 # Each arm specifies a candidate method, per-retriever depth and reranking flag.
 ARMS = {
@@ -214,18 +211,10 @@ def main() -> None:
                 truncated_qa_ids.add(qa_id)
                 truncated_ids.append(source_id)
         start = perf_counter()
-        scores = np.asarray(
-            model.predict(
-                pairs,
-                batch_size=BATCH_SIZE,
-                show_progress_bar=False,
-                convert_to_numpy=True,
-            )
-        ).reshape(-1)
+        scores = predict_scores(model, pairs)
         elapsed += perf_counter() - start
-        if len(scores) != len(pool_ids) or not np.isfinite(scores).all():
-            raise ValueError(f"Invalid CrossEncoder scores: {qa_id}")
-        score_by_id = dict(zip(pool_ids, map(float, scores), strict=True))
+
+        score_by_id = dict(zip(pool_ids, scores, strict=True))
 
         arm_results: dict[str, dict[str, Any]] = {}
         for name, (_, _, rerank) in arms.items():
