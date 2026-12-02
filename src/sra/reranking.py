@@ -8,7 +8,7 @@ from sentence_transformers import CrossEncoder
 
 from sra.corpus import SourceParagraph
 from sra.lexical import ranked_indices
-from sra.retrieval import RetrievalResult
+from sra.retrieval import InvalidQueryError, RetrievalResult
 
 MODEL_NAME = "BAAI/bge-reranker-base"
 MODEL_REVISION = "2cfc18c9415c912f9d8155881c133215df768a70"
@@ -60,10 +60,10 @@ class CrossEncoderReranker:
         top_k: int = 10,
     ) -> tuple[RetrievalResult, ...]:
         if not question.strip():
-            raise ValueError("Question must not be blank")
+            raise InvalidQueryError("Question must not be blank")
 
         if top_k < 1:
-            raise ValueError("top_k must be positive")
+            raise InvalidQueryError("top_k must be positive")
 
         if not candidates:
             return ()

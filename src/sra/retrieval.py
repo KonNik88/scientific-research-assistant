@@ -9,6 +9,10 @@ from sra.corpus import SourceParagraph
 from sra.lexical import preprocess, ranked_indices
 
 
+class InvalidQueryError(ValueError):
+    """Raised when retrieval input is invalid."""
+
+
 @dataclass(frozen=True, slots=True)
 class RetrievalResult:
     rank: int
@@ -47,12 +51,12 @@ class BM25Retriever:
         top_k: int = 10,
     ) -> tuple[RetrievalResult, ...]:
         if top_k < 1:
-            raise ValueError("top_k must be positive")
+            raise InvalidQueryError("top_k must be positive")
 
         query_tokens = list(dict.fromkeys(preprocess(question, "stop_stem")))
 
         if not query_tokens:
-            raise ValueError("Question has no searchable tokens")
+            raise InvalidQueryError("Question has no searchable tokens")
 
         scores = self._index.get_scores(query_tokens)
         ranking = ranked_indices(scores, self._source_ids)

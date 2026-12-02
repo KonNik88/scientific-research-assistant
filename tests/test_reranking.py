@@ -3,6 +3,7 @@ import pytest
 from sra import reranking
 from sra.corpus import SourceParagraph, SourceSpan
 from sra.reranking import CrossEncoderReranker
+from sra.retrieval import InvalidQueryError
 
 
 def make_paragraph(
@@ -151,8 +152,10 @@ def test_invalid_model_scores_are_rejected(
     fake_model.scores = scores
     reranker = CrossEncoderReranker(device="cpu")
 
-    with pytest.raises(ValueError, match="Invalid CrossEncoder scores"):
+    with pytest.raises(ValueError, match="Invalid CrossEncoder scores") as exc_info:
         reranker.rerank("Question", candidates)
+
+    assert not isinstance(exc_info.value, InvalidQueryError)
 
 
 def test_blank_question_is_rejected(
@@ -161,7 +164,7 @@ def test_blank_question_is_rejected(
 ) -> None:
     reranker = CrossEncoderReranker(device="cpu")
 
-    with pytest.raises(ValueError, match="Question must not be blank"):
+    with pytest.raises(InvalidQueryError, match="Question must not be blank"):
         reranker.rerank("   ", candidates)
 
 
@@ -171,5 +174,5 @@ def test_invalid_top_k_is_rejected(
 ) -> None:
     reranker = CrossEncoderReranker(device="cpu")
 
-    with pytest.raises(ValueError, match="top_k must be positive"):
+    with pytest.raises(InvalidQueryError, match="top_k must be positive"):
         reranker.rerank("Question", candidates, top_k=0)
