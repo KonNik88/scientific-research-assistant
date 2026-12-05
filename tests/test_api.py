@@ -9,14 +9,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from sra import dense, frozen_corpus, reranking
 from sra.api import create_app
 from sra.corpus import SourceParagraph, SourceSpan
+from sra.pipeline import CANDIDATE_DEPTH
 from sra.retrieval import InvalidQueryError, RetrievalResult
 
 
 @pytest.fixture
-def factories(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Mock]:
+def factories(
+    monkeypatch: pytest.MonkeyPatch, results: tuple[RetrievalResult, ...]
+) -> tuple[Mock, Mock]:
     load_data = Mock()
+    load_data.return_value.corpus = tuple(hit.paragraph for hit in results)
     build_pipeline = Mock()
 
     monkeypatch.setattr("sra.api.load_frozen_dense_corpus", load_data)
@@ -191,6 +196,7 @@ def test_uninitialized_pipeline(app: FastAPI) -> None:
             json={"question": "Attention"},
         )
 
+        assert client.get("/info").status_code == 503
         assert health_response.status_code == 503
         assert retrieval_response.status_code == 503
 
@@ -437,6 +443,38 @@ def test_concurrent_requests_are_serialized(
         assert not app.state.inference_lock.locked()
 
 
+def test_service_info(app: FastAPI, factories: tuple[Mock, Mock]) -> None:
+    load_data, build_pipeline = factories
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.get("/info")
+            assert response.status_code == 200
+            assert response.json() == {
+                "service_version": app.version,
+                "device": "cpu",
+                "corpus": {"papers": 1, "paragraphs": 2},
+                "retrieval": {
+                    "candidate_depth_per_retriever": CANDIDATE_DEPTH,
+                    "dense_model": {
+                        "name": dense.MODEL_NAME,
+                        "revision": dense.MODEL_REVISION,
+                    },
+                    "reranker": {
+                        "name": reranking.MODEL_NAME,
+                        "revision": reranking.MODEL_REVISION,
+                    },
+                },
+                "embeddings": {
+                    "filename": frozen_corpus.EMBEDDINGS_FILE,
+                    "sha256": frozen_corpus.EMBEDDINGS_SHA256,
+                },
+            }
+    assert not hasattr(app.state, "info")
+    load_data.assert_called_once()
+    build_pipeline.assert_called_once()
+    build_pipeline.return_value.search.assert_not_called()
+
+
 def test_openapi_contract(client: TestClient) -> None:
     response = client.get("/openapi.json")
 
@@ -446,6 +484,7 @@ def test_openapi_contract(client: TestClient) -> None:
     paths = schema["paths"]
     schemas = schema["components"]["schemas"]
 
+    assert "get" in paths["/info"]
     assert "get" in paths["/health"]
     assert "post" in paths["/retrieve"]
 
