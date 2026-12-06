@@ -1,0 +1,219 @@
+"""HTTP API for scientific paragraph retrieval."""
+
+import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Lock
+from time import perf_counter
+from typing import TypedDict
+
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from sra import dense, frozen_corpus, reranking
+from sra.corpus import SourceParagraph
+from sra.frozen_corpus import load_frozen_dense_corpus
+from sra.pipeline import CANDIDATE_DEPTH, RetrievalPipeline
+from sra.retrieval import InvalidQueryError
+
+logger = logging.getLogger("uvicorn.error.sra")
+
+
+class CorpusInfo(TypedDict):
+    papers: int
+    paragraphs: int
+
+
+class ModelInfo(TypedDict):
+    name: str
+    revision: str
+
+
+class RetrievalInfo(TypedDict):
+    candidate_depth_per_retriever: int
+    dense_model: ModelInfo
+    reranker: ModelInfo
+
+
+class EmbeddingsInfo(TypedDict):
+    filename: str
+    sha256: str
+
+
+class ServiceInfo(TypedDict):
+    service_version: str
+    device: str
+    corpus: CorpusInfo
+    retrieval: RetrievalInfo
+    embeddings: EmbeddingsInfo
+
+
+class RetrievalRequest(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+    )
+
+    question: str = Field(min_length=1, max_length=4096)
+    top_k: int = Field(default=10, ge=1, le=10)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, question: str) -> str:
+        if not question.strip():
+            raise ValueError("Question must not be blank")
+        return question
+
+
+class RetrievalHit(BaseModel):
+    rank: int = Field(ge=1)
+    score: float = Field(allow_inf_nan=False)
+    paragraph: SourceParagraph
+
+
+class RetrievalResponse(BaseModel):
+    results: list[RetrievalHit]
+
+
+def create_app(
+    *,
+    data_dir: Path | None = None,
+    device: str | None = None,
+) -> FastAPI:
+    """Create the retrieval API without loading models at import time."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        started = perf_counter()
+        resolved_data_dir = (
+            data_dir
+            if data_dir is not None
+            else Path(os.environ.get("SRA_DATA_DIR", "research/data"))
+        )
+        resolved_device = (
+            device if device is not None else os.environ.get("SRA_DEVICE", "cuda")
+        )
+
+        data = load_frozen_dense_corpus(resolved_data_dir)
+        pipeline = RetrievalPipeline(data, device=resolved_device)
+        info: ServiceInfo = {
+            "service_version": app.version,
+            "device": resolved_device,
+            "corpus": {
+                "papers": len({paragraph.paper_id for paragraph in data.corpus}),
+                "paragraphs": len(data.corpus),
+            },
+            "retrieval": {
+                "candidate_depth_per_retriever": CANDIDATE_DEPTH,
+                "dense_model": {
+                    "name": dense.MODEL_NAME,
+                    "revision": dense.MODEL_REVISION,
+                },
+                "reranker": {
+                    "name": reranking.MODEL_NAME,
+                    "revision": reranking.MODEL_REVISION,
+                },
+            },
+            "embeddings": {
+                "filename": frozen_corpus.EMBEDDINGS_FILE,
+                "sha256": frozen_corpus.EMBEDDINGS_SHA256,
+            },
+        }
+        app.state.pipeline = pipeline
+        app.state.info = info
+        app.state.inference_lock = Lock()
+        logger.info(
+            "Retrieval ready device=%s papers=%d paragraphs=%d startup_ms=%.1f",
+            resolved_device,
+            info["corpus"]["papers"],
+            info["corpus"]["paragraphs"],
+            (perf_counter() - started) * 1000,
+        )
+
+        try:
+            yield
+        finally:
+            del app.state.info
+            del app.state.pipeline
+            del app.state.inference_lock
+
+    app = FastAPI(
+        title="Scientific Research Assistant",
+        description="Scientific paragraph retrieval with source provenance.",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    @app.get("/health")
+    def health(request: Request) -> dict[str, str]:
+        if getattr(request.app.state, "pipeline", None) is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Retrieval pipeline is not initialized",
+            )
+        return {"status": "ok"}
+
+    @app.get("/info", responses={503: {"description": "Pipeline unavailable"}})
+    def service_info(request: Request) -> ServiceInfo:
+        """Return the deployment metadata recorded during startup."""
+        info: ServiceInfo | None = getattr(request.app.state, "info", None)
+        if info is None:
+            raise HTTPException(503, detail="Retrieval pipeline is not initialized")
+        return info
+
+    @app.post("/retrieve", responses={503: {"description": "Pipeline unavailable"}})
+    def retrieve(
+        payload: RetrievalRequest,
+        request: Request,
+    ) -> RetrievalResponse:
+        """Rank source paragraphs for an English scientific question.
+
+        Each hit includes original LaTeX and source coordinates. The score is
+        the cross-encoder relevance score. top_k limits the final response.
+        Invalid payloads, queries without searchable tokens and queries beyond
+        the dense encoder token budget return HTTP 422.
+        """
+        pipeline: RetrievalPipeline | None = getattr(
+            request.app.state, "pipeline", None
+        )
+
+        if pipeline is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Retrieval pipeline is not initialized",
+            )
+
+        try:
+            with request.app.state.inference_lock:
+                started = perf_counter()
+                results = pipeline.search(
+                    payload.question,
+                    top_k=payload.top_k,
+                )
+                inference_ms = (perf_counter() - started) * 1000
+        except InvalidQueryError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=str(exc),
+            ) from exc
+
+        logger.info(
+            "Retrieval results=%d inference_ms=%.1f", len(results), inference_ms
+        )
+        return RetrievalResponse(
+            results=[
+                RetrievalHit(
+                    rank=result.rank,
+                    score=result.score,
+                    paragraph=result.paragraph,
+                )
+                for result in results
+            ]
+        )
+
+    return app
+
+
+app = create_app()

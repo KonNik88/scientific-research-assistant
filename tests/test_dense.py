@@ -18,6 +18,7 @@ from sra.dense import (
     load_dense_corpus,
 )
 from sra.frozen_corpus import load_frozen_dense_corpus
+from sra.retrieval import InvalidQueryError
 
 
 def sha256(path: Path) -> str:
@@ -303,7 +304,7 @@ def test_dense_rejects_overlong_query(
 ) -> None:
     fake_model.token_count = 513
     retriever = DenseRetriever(dense_data, device="cpu")
-    with pytest.raises(ValueError, match="Query would be truncated"):
+    with pytest.raises(InvalidQueryError, match="Query would be truncated"):
         retriever.search("Question")
     assert not fake_model.encode_calls
 
@@ -313,7 +314,7 @@ def test_dense_rejects_blank_query(
     dense_data: DenseCorpus, fake_model: FakeSentenceTransformer, question: str
 ) -> None:
     retriever = DenseRetriever(dense_data, device="cpu")
-    with pytest.raises(ValueError, match="Question must not be blank"):
+    with pytest.raises(InvalidQueryError, match="Question must not be blank"):
         retriever.search(question)
     assert not fake_model.tokenizer_calls
     assert not fake_model.encode_calls
@@ -323,7 +324,7 @@ def test_dense_rejects_invalid_top_k(
     dense_data: DenseCorpus, fake_model: FakeSentenceTransformer
 ) -> None:
     retriever = DenseRetriever(dense_data, device="cpu")
-    with pytest.raises(ValueError, match="top_k must be positive"):
+    with pytest.raises(InvalidQueryError, match="top_k must be positive"):
         retriever.search("Question", top_k=0)
     assert not fake_model.encode_calls
 
@@ -348,8 +349,10 @@ def test_dense_rejects_invalid_query_embedding(
 ) -> None:
     fake_model.query_embedding = embedding
     retriever = DenseRetriever(dense_data, device="cpu")
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=message) as exc_info:
         retriever.search("Question")
+
+    assert not isinstance(exc_info.value, InvalidQueryError)
 
 
 def test_dense_rejects_wrong_model_dimension(

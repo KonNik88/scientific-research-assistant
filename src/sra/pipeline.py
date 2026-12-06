@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from sra.corpus import SourceParagraph
 from sra.dense import DenseCorpus, DenseRetriever
 from sra.reranking import CrossEncoderReranker
-from sra.retrieval import BM25Retriever, RetrievalResult
+from sra.retrieval import BM25Retriever, InvalidQueryError, RetrievalResult
 
 CANDIDATE_DEPTH = 10
 
@@ -45,6 +45,6 @@ class RetrievalPipeline:
         top_k: int = 10,
     ) -> tuple[RetrievalResult, ...]:
         if top_k < 1:
-            raise ValueError("top_k must be positive")
+            raise InvalidQueryError("top_k must be positive")
         candidates = self.retrieve_candidates(question)
         return self._reranker.rerank(question, candidates, top_k=top_k)

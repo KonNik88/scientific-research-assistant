@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from sra.corpus import SourceParagraph, load_corpus
 from sra.lexical import ranked_indices
-from sra.retrieval import RetrievalResult
+from sra.retrieval import InvalidQueryError, RetrievalResult
 
 MODEL_NAME = "BAAI/bge-large-en-v1.5"
 MODEL_REVISION = "d4aa6901d3a41ba39fb536a557fa166f842b0e09"
@@ -135,14 +135,14 @@ class DenseRetriever:
 
     def _encode_query(self, question: str) -> NDArray[np.float32]:
         if not question.strip():
-            raise ValueError("Question must not be blank")
+            raise InvalidQueryError("Question must not be blank")
 
         query_text = QUERY_PREFIX + question
         token_ids = self._model.tokenizer(
             [query_text], add_special_tokens=True, truncation=False
         )["input_ids"][0]
         if len(token_ids) > MAX_LENGTH:
-            raise ValueError("Query would be truncated; maximum is 512 tokens")
+            raise InvalidQueryError("Query would be truncated; maximum is 512 tokens")
 
         embeddings = np.asarray(
             self._model.encode(
@@ -173,7 +173,7 @@ class DenseRetriever:
         top_k: int = 10,
     ) -> tuple[RetrievalResult, ...]:
         if top_k < 1:
-            raise ValueError("top_k must be positive")
+            raise InvalidQueryError("top_k must be positive")
 
         query_embeddings = self._encode_query(question)
         scores = query_embeddings[0] @ self._data.document_embeddings.T

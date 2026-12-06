@@ -1,7 +1,7 @@
 import pytest
 
 from sra.corpus import SourceParagraph, SourceSpan
-from sra.retrieval import BM25Retriever
+from sra.retrieval import BM25Retriever, InvalidQueryError
 
 
 def make_paragraph(
@@ -105,7 +105,7 @@ def test_empty_query_is_rejected(
 ) -> None:
     retriever = BM25Retriever(corpus)
 
-    with pytest.raises(ValueError, match="Question has no searchable tokens"):
+    with pytest.raises(InvalidQueryError, match="Question has no searchable tokens"):
         retriever.search(question)
 
 
@@ -116,7 +116,7 @@ def test_invalid_top_k_is_rejected(
 ) -> None:
     retriever = BM25Retriever(corpus)
 
-    with pytest.raises(ValueError, match="top_k must be positive"):
+    with pytest.raises(InvalidQueryError, match="top_k must be positive"):
         retriever.search("attention", top_k=top_k)
 
 

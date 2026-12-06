@@ -10,7 +10,7 @@ from sra.corpus import SourceParagraph, SourceSpan
 from sra.dense import EMBEDDING_DIM, DenseCorpus
 from sra.frozen_corpus import load_frozen_dense_corpus
 from sra.pipeline import RetrievalPipeline, merge_candidates
-from sra.retrieval import RetrievalResult
+from sra.retrieval import InvalidQueryError, RetrievalResult
 
 
 def make_paragraph(source_id: str, text: str) -> SourceParagraph:
@@ -86,8 +86,10 @@ def test_merge_rejects_conflicting_source_id(
     corpus: tuple[SourceParagraph, ...],
 ) -> None:
     conflicting = make_paragraph(corpus[0].source_id, "Different evidence")
-    with pytest.raises(ValueError, match="Conflicting paragraph"):
+    with pytest.raises(ValueError, match="Conflicting paragraph") as exc_info:
         merge_candidates(ranked(corpus[0]), ranked(conflicting))
+
+    assert not isinstance(exc_info.value, InvalidQueryError)
 
 
 @pytest.fixture
@@ -154,7 +156,7 @@ def test_invalid_top_k_is_rejected_before_inference(
     top_k: int,
 ) -> None:
     service, bm25, dense, reranker = components
-    with pytest.raises(ValueError, match="top_k must be positive"):
+    with pytest.raises(InvalidQueryError, match="top_k must be positive"):
         service.search("Attention", top_k=top_k)
     bm25.search.assert_not_called()
     dense.search.assert_not_called()
@@ -165,8 +167,8 @@ def test_bm25_error_is_not_silently_ignored(
     components: tuple[RetrievalPipeline, Mock, Mock, Mock],
 ) -> None:
     service, bm25, dense, reranker = components
-    bm25.search.side_effect = ValueError("Question has no searchable tokens")
-    with pytest.raises(ValueError, match="Question has no searchable tokens"):
+    bm25.search.side_effect = InvalidQueryError("Question has no searchable tokens")
+    with pytest.raises(InvalidQueryError, match="Question has no searchable tokens"):
         service.search("the and")
     dense.search.assert_not_called()
     reranker.rerank.assert_not_called()
@@ -176,8 +178,8 @@ def test_dense_error_is_not_silently_ignored(
     components: tuple[RetrievalPipeline, Mock, Mock, Mock],
 ) -> None:
     service, _, dense, reranker = components
-    dense.search.side_effect = ValueError("Query would be truncated")
-    with pytest.raises(ValueError, match="Query would be truncated"):
+    dense.search.side_effect = InvalidQueryError("Query would be truncated")
+    with pytest.raises(InvalidQueryError, match="Query would be truncated"):
         service.search("Attention")
     reranker.rerank.assert_not_called()
 
