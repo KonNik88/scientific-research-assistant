@@ -32,6 +32,7 @@ torch = { index = "pytorch-cu134" }
 [[tool.uv.index]]
 name = "pytorch-cu134"
 url = "https://download.pytorch.org/whl/cu134"
+explicit = true
 
 [dependency-groups]
 dev = [
