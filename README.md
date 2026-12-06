@@ -4,13 +4,14 @@
 
 A master's annual research project exploring how to search and answer questions across a scientific paper **and the publications it cites**, while preserving verifiable evidence and its original source.
 
-> **Project status — November 2026:** Research prototypes for arXiv acquisition,
+> **Project status — December 2026:** Research prototypes for arXiv acquisition,
 > citation-neighborhood construction, provenance-preserving TeX extraction and
 > lexical/dense/hybrid retrieval with cross-encoder reranking are implemented.
-> The current corpus contains 1,403 paragraphs from 22 papers. Evaluation uses
-> 35 exploratory QA candidates from seven papers. Independent relevance labels,
-> task-specific neural fine-tuning, the inference service and grounded answer
-> generation remain pending.
+> The retrieval runtime is exposed through FastAPI and validated on an NVIDIA GPU
+> both natively and in a hardened Docker container. The current corpus contains
+> 1,403 paragraphs from 22 papers, with 35 exploratory QA candidates from seven
+> papers. Independent relevance labels, task-specific neural fine-tuning,
+> integrated ingestion and grounded answer generation remain pending.
 
 **Latest research summary:** [Checkpoint 3 — Retrieval experiments](research/reports/ml_checkpoint3_summary_v1.md).
 
@@ -62,9 +63,9 @@ flowchart TD
     J -.-> M
 ```
 
-Solid arrows represent the research-stage data flow, not a deployed application.
-The planned inference service will query a prepared corpus; acquisition and index
-updates will be integrated separately. Citation links currently guide corpus
+Solid arrows represent the research and retrieval data flow. The local HTTP
+inference service queries a prepared corpus; acquisition and index updates
+will be integrated separately. Citation links currently guide corpus
 construction, not retrieval ranking. Equal-weight RRF is retained as an
 experimental comparator rather than part of the selected retrieval pipeline.
 
@@ -174,8 +175,9 @@ and links to detailed reproduction commands.
   coverage and semantic table/figure extraction have not been established.
 - PDF fallback, unified ingestion for new papers, structure-aware passages,
   citation-aware ranking and evidence sufficiency assessment remain research tasks.
-- The HTTP API and grounded answer generation are not yet implemented.
-  Reranker scores are not calibrated probabilities of evidence sufficiency.
+- The HTTP API retrieves and reranks evidence from the frozen corpus; it does
+  not generate answers or abstain on out-of-domain questions. Reranker scores
+  are not calibrated probabilities of evidence sufficiency.
 
 ## Engineering and Reproducibility
 
@@ -193,8 +195,10 @@ scientific-research-assistant/
 │   ├── prompts/             # QA-generation prompts
 │   ├── reports/             # research reports and reproduction instructions
 │   └── data/                # selected versioned source/QA/retrieval artifacts
-├── src/                     # reserved for stabilized application modules
+├── src/sra/                 # retrieval runtime and FastAPI service
 ├── tests/                   # offline regression tests
+├── Dockerfile
+├── .dockerignore
 ├── pyproject.toml
 ├── uv.lock
 └── README.md
@@ -212,7 +216,7 @@ From the repository root, with uv installed:
 uv sync --locked --dev
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked mypy research/spikes tests
+uv run --locked mypy src research/spikes tests
 uv run --locked python -m pytest -q
 ```
 
@@ -220,8 +224,123 @@ The current lock pins CUDA-enabled PyTorch (cu134). The recorded local inference
 experiments use Windows and an NVIDIA RTX 2070 SUPER. Platform compatibility and
 CPU deployment requirements should be checked separately before deployment.
 The regression suite is intended to run without downloading model weights or
-performing real GPU inference. At commit `5c88b81`, the local checks passed:
-358 tests, Ruff lint/format and strict mypy.
+performing real GPU inference. The local checks on the updated dependency lock passed on 5 December 2026:
+468 tests, Ruff lint/format and strict mypy.
+
+### Run the retrieval API
+
+The service loads one retrieval pipeline at startup, using a frozen 22-paper
+corpus and pinned BGE model revisions. It exposes `GET /health`,
+`GET /info`, `POST /retrieve`, and interactive documentation at `/docs`.
+Retrieval accepts a nonblank question (up to 4,096 characters, with a separate
+512-token dense-model limit) and `top_k` between 1 and 10 (default 10).
+Results include scores, ranks and original source provenance. One worker avoids
+duplicating the models in GPU memory.
+
+From the repository root, run natively on a compatible CUDA GPU:
+
+```bash
+SRA_DEVICE=cuda SRA_DATA_DIR=research/data \
+  uv run --locked uvicorn sra.api:app \
+  --host 127.0.0.1 --port 8000 --workers 1
+```
+
+The first startup may need to download model weights. Set `HF_HUB_OFFLINE=1`
+on subsequent runs once the required revisions are cached.
+
+With the service running:
+
+```bash
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/info
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"question":"Why is scaled dot-product attention used?","top_k":5}' \
+  http://127.0.0.1:8000/retrieve
+```
+
+The local retrieval API does not provide authentication, TLS or generated
+answers. Do not expose it directly to an untrusted network.
+
+### Run with Docker and NVIDIA GPU
+
+The image uses Python 3.12 slim Bookworm, locked CUDA-enabled dependencies,
+a non-root user, one Uvicorn worker and an HTTP healthcheck. It includes the
+four frozen paragraph JSONL files and the required document embeddings, but not
+the neural model weights. The build context is restricted by `.dockerignore`.
+
+Build from the repository root with a compatible Docker/WSL2/NVIDIA setup:
+
+```bash
+docker build -t sra:0.1.0-hardened .
+docker volume create sra-hf-cache
+```
+
+Populate the model cache on the first run (network access required).
+On Windows Git Bash, run `export MSYS_NO_PATHCONV=1` before the Docker
+commands with Linux mount paths below to prevent automatic path conversion.
+
+```bash
+docker run -d --name sra-api --gpus all \
+  -p 127.0.0.1:8000:8000 \
+  --mount type=volume,source=sra-hf-cache,target=/home/sra/.cache/huggingface \
+  sra:0.1.0-hardened
+docker logs -f sra-api
+```
+
+Wait for application startup and a healthy status (`docker ps`).
+Exit the log follower with Ctrl+C, then stop the first container before
+starting the hardened configuration, which uses the same host port.
+
+```bash
+docker stop sra-api
+docker run -d --pull=never --name sra-api-hardened --gpus all \
+  --cap-drop ALL --security-opt no-new-privileges=true \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+  -p 127.0.0.1:8000:8000 \
+  -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 \
+  --mount type=volume,source=sra-hf-cache,target=/home/sra/.cache/huggingface,readonly \
+  sra:0.1.0-hardened
+```
+
+Use the same HTTP checks as for the native service. To stop and restart the
+hardened container, use `docker stop sra-api-hardened` and
+`docker start sra-api-hardened`. Offline mode is a Hugging Face Hub setting,
+not network isolation. The API port is bound to localhost on the host.
+
+### Local HTTP regression and image security
+
+Measured on Windows 10 / RTX 2070 SUPER with Docker Desktop (WSL2),
+3–6 December 2026. Five fixed questions (including one out-of-domain
+question), one warmup per question, then five sequential measured repeats
+per question, top-10 retrieval. Client-observed latency includes response
+JSON decoding; p95 uses the nearest-rank convention.
+
+| Environment | Mean (ms) | Median (ms) | P95 (ms) | Ranking consistency |
+|---|---:|---:|---:|---:|
+| Native CUDA | 121.88 | 117.82 | 146.04 | 25/25 |
+| Initial Docker CUDA | 147.39 | 142.77 | 178.52 | 25/25 |
+| Hardened Docker CUDA | 138.98 | 134.72 | 170.68 | 25/25 |
+
+Pairwise comparison of the saved results found identical top-10 source IDs
+and order in all 25 matched requests per environment pair, zero absolute score
+difference across 250 scores per pair, and identical full reference hits
+(including provenance) for the first measured repeat of all five questions.
+This is a small regression/smoke benchmark, not a retrieval-quality evaluation,
+concurrent load test or statistically controlled latency comparison.
+
+Docker Scout scans on 5–6 December 2026 (Critical/High filter) reported
+0 Critical and 24 High findings before dependency updates, and 0 Critical
+and 16 High afterwards. All eight previously reported fixable findings
+disappeared; the remaining six affected Debian source packages had no fixed
+version reported at that time. A scan restricted to fixable Critical/High
+findings returned zero. Other severities were not assessed by these scans.
+Repeat the audit periodically; the result does not establish that the image
+is vulnerability-free.
+
+The hardened run was verified with UID/GID 1000, read-only root filesystem
+and model cache, zero process capability masks, NoNewPrivs=1, and
+Seccomp filter mode. The successful CUDA inference confirms compatibility
+of these restrictions with the tested hardware and model cache.
 
 ### Reproduce an experiment
 
@@ -260,17 +379,16 @@ contain input hashes, model revisions, commands and output diagnostics.
 | Structured TeX extraction and provenance | Research prototype implemented; coverage and PDF fallback pending |
 | Paragraph corpus and QA pilot | 22 papers / 1,403 paragraphs; 35 QA candidates; independent labels pending |
 | BM25, dense, RRF and cross-encoder experiments | Exploratory evaluation completed |
-| Runtime retrieval and FastAPI | Next engineering milestone |
+| Runtime retrieval and FastAPI | Implemented and validated locally on CUDA, including Docker |
 | Independent benchmark and structure-aware retrieval | Planned research |
 | Integrated ingestion and citation-aware ranking | Planned |
 | Metric learning | Planned after suitable training and evaluation data |
 | Evidence-grounded RAG | Planned |
 
-The runtime will be built incrementally: BM25, BM25 + CE, dense query encoding
-with validated document embeddings, hybrid candidate union + CE, then FastAPI.
-It will accept new questions and return ranked evidence with provenance without
-using QA labels or cached question rankings. Ingestion and corpus updates remain
-separate integration tasks.
+The implemented runtime uses BM25, dense query encoding with validated document
+embeddings, hybrid candidate union + CE, and FastAPI. It accepts new questions
+and returns ranked evidence with provenance without using QA labels or cached
+question rankings. Ingestion and corpus updates remain separate integration tasks.
 
 ## Project Scope and Non-goals
 
