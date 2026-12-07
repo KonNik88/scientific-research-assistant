@@ -65,6 +65,7 @@ select = [
 python_version = "3.12"
 strict = true
 warn_unused_configs = true
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
