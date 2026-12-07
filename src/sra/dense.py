@@ -1,6 +1,5 @@
 """Validated BGE-large document embeddings and exact dense retrieval."""
 
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from sra.corpus import SourceParagraph, load_corpus
+from sra.corpus import SourceParagraph, load_corpus, verify_sha256
 from sra.lexical import ranked_indices
 from sra.retrieval import InvalidQueryError, RetrievalResult
 
@@ -24,14 +23,6 @@ BATCH_SIZE = 4
 class DenseCorpus:
     corpus: tuple[SourceParagraph, ...]
     document_embeddings: NDArray[np.float32]
-
-
-def _verify_sha256(path: Path, expected: str) -> None:
-    with path.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-
-    if actual != expected:
-        raise ValueError(f"SHA-256 mismatch for {path}: {actual}")
 
 
 def _load_document_embeddings(
@@ -99,8 +90,8 @@ def load_dense_corpus(
     """Load a corpus and cache identified by trusted file hashes."""
     sources = tuple(source_files)
     for path, expected in sources:
-        _verify_sha256(path, expected)
-    _verify_sha256(embeddings_path, embeddings_sha256)
+        verify_sha256(path, expected)
+    verify_sha256(embeddings_path, embeddings_sha256)
 
     corpus = load_corpus([path for path, _ in sources])
     embeddings = _load_document_embeddings(embeddings_path, corpus)
