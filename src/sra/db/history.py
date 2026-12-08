@@ -8,7 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from sra.db.models import CorpusSnapshot, SearchRequest, SearchResult
+from sra.db.models import (
+    CorpusSnapshot,
+    SearchRequest,
+    SearchResult,
+    User,
+)
 from sra.retrieval import RetrievalResult
 
 
@@ -24,9 +29,23 @@ def check_history_database(
         if snapshot is None:
             raise RuntimeError("Required corpus snapshot is not imported")
 
-        session.execute(select(SearchRequest.id).limit(0))
+        session.execute(
+            select(
+                SearchRequest.id,
+                SearchRequest.user_id,
+            ).limit(0)
+        )
 
         session.execute(select(SearchResult.request_id).limit(0))
+
+        session.execute(
+            select(
+                User.id,
+                User.username,
+                User.password_hash,
+                User.is_active,
+            ).limit(0)
+        )
 
 
 def _validate_history(

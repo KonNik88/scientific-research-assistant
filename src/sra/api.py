@@ -22,6 +22,7 @@ from sqlalchemy.exc import (
 )
 
 from sra import dense, frozen_corpus, reranking
+from sra.auth_api import router as auth_router
 from sra.corpus import SourceParagraph
 from sra.corpus_api import router as corpus_router
 from sra.db.history import (
@@ -32,6 +33,7 @@ from sra.db.session import create_db_engine
 from sra.frozen_corpus import load_frozen_dense_corpus
 from sra.pipeline import CANDIDATE_DEPTH, RetrievalPipeline
 from sra.retrieval import InvalidQueryError
+from sra.security import get_jwt_secret
 
 logger = logging.getLogger("uvicorn.error.sra")
 
@@ -97,6 +99,7 @@ def create_app(
     data_dir: Path | None = None,
     device: str | None = None,
     database_url: str | None = None,
+    jwt_secret: str | None = None,
 ) -> FastAPI:
     """Create the retrieval API without loading models at import time."""
 
@@ -124,8 +127,11 @@ def create_app(
 
         with ExitStack() as resources:
             engine: Engine | None = None
+            resolved_jwt_secret: str | None = None
 
             if resolved_database_url is not None:
+                resolved_jwt_secret = get_jwt_secret(jwt_secret)
+
                 engine = create_db_engine(resolved_database_url)
                 resources.callback(engine.dispose)
 
@@ -180,6 +186,7 @@ def create_app(
             app.state.inference_lock = Lock()
             app.state.db_engine = engine
             app.state.corpus_id = corpus_id
+            app.state.jwt_secret = resolved_jwt_secret
 
             logger.info(
                 "Retrieval ready device=%s papers=%d paragraphs=%d startup_ms=%.1f",
@@ -197,6 +204,7 @@ def create_app(
                 del app.state.inference_lock
                 del app.state.db_engine
                 del app.state.corpus_id
+                del app.state.jwt_secret
 
     app = FastAPI(
         title="Scientific Research Assistant",
@@ -343,6 +351,7 @@ def create_app(
         return retrieval_response
 
     app.include_router(corpus_router)
+    app.include_router(auth_router)
 
     return app
 

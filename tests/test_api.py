@@ -94,6 +94,7 @@ def clear_database_environment(
         "SRA_DATABASE_URL",
         raising=False,
     )
+    monkeypatch.setenv("SRA_JWT_SECRET", "test-secret-" + "a" * 64)
 
 
 def test_lifespan(
