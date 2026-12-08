@@ -1,16 +1,20 @@
 """Relational representation of versioned scientific corpora."""
 
 from datetime import datetime
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -158,5 +162,136 @@ class Paragraph(Base):
 
     raw_latex: Mapped[str] = mapped_column(
         Text,
+        nullable=False,
+    )
+
+
+class SearchRequest(Base):
+    """Persisted scientific retrieval request."""
+
+    __tablename__ = "search_requests"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "id",
+            "corpus_id",
+            name="uq_search_requests_id_corpus",
+        ),
+        CheckConstraint(
+            "char_length(question) BETWEEN 1 AND 4096",
+            name="ck_search_requests_question_length",
+        ),
+        CheckConstraint(
+            "top_k BETWEEN 1 AND 10",
+            name="ck_search_requests_top_k",
+        ),
+        CheckConstraint(
+            "inference_ms >= 0 AND inference_ms < 'Infinity'",
+            name="ck_search_requests_inference_ms",
+        ),
+        Index(
+            "ix_search_requests_created_at",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid4,
+    )
+
+    corpus_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("corpus_snapshots.id"),
+        nullable=False,
+    )
+
+    question: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    top_k: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    pipeline_metadata: Mapped[dict[str, object]] = mapped_column(
+        JSONB,
+        nullable=False,
+    )
+
+    inference_ms: Mapped[float] = mapped_column(
+        Float(53),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class SearchResult(Base):
+    """Ranked scientific paragraph returned by a retrieval request."""
+
+    __tablename__ = "search_results"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["request_id", "corpus_id"],
+            ["search_requests.id", "search_requests.corpus_id"],
+            name="fk_search_results_requests",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["corpus_id", "source_id"],
+            ["paragraphs.corpus_id", "paragraphs.source_id"],
+            name="fk_search_results_paragraphs",
+        ),
+        UniqueConstraint(
+            "request_id",
+            "source_id",
+            name="uq_search_results_request_source",
+        ),
+        CheckConstraint(
+            "rank >= 1",
+            name="ck_search_results_rank",
+        ),
+        CheckConstraint(
+            "score > '-Infinity' AND score < 'Infinity'",
+            name="ck_search_results_score",
+        ),
+        Index(
+            "ix_search_results_corpus_source",
+            "corpus_id",
+            "source_id",
+        ),
+    )
+
+    request_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+    )
+
+    rank: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
+    corpus_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    source_id: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    score: Mapped[float] = mapped_column(
+        Float(53),
         nullable=False,
     )
