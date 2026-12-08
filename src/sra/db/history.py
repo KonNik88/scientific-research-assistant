@@ -4,11 +4,29 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from sra.db.models import SearchRequest, SearchResult
+from sra.db.models import CorpusSnapshot, SearchRequest, SearchResult
 from sra.retrieval import RetrievalResult
+
+
+def check_history_database(
+    engine: Engine,
+    corpus_id: str,
+) -> None:
+    """Check that the history schema and corpus snapshot are available."""
+
+    with Session(engine) as session:
+        snapshot = session.get(CorpusSnapshot, corpus_id)
+
+        if snapshot is None:
+            raise RuntimeError("Required corpus snapshot is not imported")
+
+        session.execute(select(SearchRequest.id).limit(0))
+
+        session.execute(select(SearchResult.request_id).limit(0))
 
 
 def _validate_history(

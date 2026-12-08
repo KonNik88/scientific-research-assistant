@@ -4,10 +4,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Lock
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import (
+    IntegrityError,
+    OperationalError,
+    SQLAlchemyError,
+)
 
 from sra import dense, frozen_corpus, reranking
 from sra.api import create_app
@@ -77,6 +83,16 @@ def results() -> tuple[RetrievalResult, ...]:
         )
 
     return tuple(hits)
+
+
+@pytest.fixture(autouse=True)
+def clear_database_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(
+        "SRA_DATABASE_URL",
+        raising=False,
+    )
 
 
 def test_lifespan(
@@ -511,3 +527,247 @@ def test_openapi_contract(client: TestClient) -> None:
     assert "SourceSpan" in schemas
 
     assert client.get("/docs").status_code == 200
+
+
+@pytest.fixture
+def history_mocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Mock, Mock, Mock]:
+    engine_factory = Mock()
+    database_check = Mock()
+    save_history = Mock(return_value=uuid4())
+
+    monkeypatch.setattr(
+        "sra.api.create_db_engine",
+        engine_factory,
+    )
+
+    monkeypatch.setattr(
+        "sra.api.check_history_database",
+        database_check,
+    )
+
+    monkeypatch.setattr(
+        "sra.api.save_search_history",
+        save_history,
+    )
+
+    return engine_factory, database_check, save_history
+
+
+@pytest.mark.parametrize(
+    "explicit_url",
+    [False, True],
+    ids=["environment_url", "explicit_url"],
+)
+def test_retrieve_persists_history(
+    monkeypatch: pytest.MonkeyPatch,
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+    results: tuple[RetrievalResult, ...],
+    explicit_url: bool,
+) -> None:
+    engine_factory, database_check, save_history = history_mocks
+    _, build_pipeline = factories
+
+    database_url = "postgresql+psycopg://sra@localhost/sra"
+
+    monkeypatch.setenv(
+        "SRA_DATABASE_URL",
+        ("postgresql+psycopg://sra@localhost/other" if explicit_url else database_url),
+    )
+
+    build_pipeline.return_value.search.return_value = results
+
+    app = create_app(
+        data_dir=Path("test-data"),
+        device="cpu",
+        database_url=database_url if explicit_url else None,
+    )
+
+    engine_factory.assert_not_called()
+
+    def check_lock(*args: object, **kwargs: object) -> object:
+        assert not app.state.inference_lock.locked()
+        return save_history.return_value
+
+    save_history.side_effect = check_lock
+
+    with TestClient(app) as client:
+        engine_factory.assert_called_once_with(database_url)
+
+        database_check.assert_called_once_with(
+            engine_factory.return_value,
+            frozen_corpus.frozen_corpus_id(),
+        )
+
+        response = client.post(
+            "/retrieve",
+            json={
+                "question": "What is attention?",
+                "top_k": 2,
+            },
+        )
+
+        assert response.status_code == 200
+
+        assert response.headers["X-SRA-Request-ID"] == str(save_history.return_value)
+
+        assert len(response.json()["results"]) == 2
+
+        save_history.assert_called_once()
+
+        args = save_history.call_args.args
+        kwargs = save_history.call_args.kwargs
+
+        assert args == (engine_factory.return_value,)
+        assert kwargs["question"] == "What is attention?"
+        assert kwargs["top_k"] == 2
+        assert kwargs["results"] == results
+        assert kwargs["inference_ms"] >= 0
+        assert kwargs["pipeline_metadata"] == app.state.info
+        assert kwargs["corpus_id"] == frozen_corpus.frozen_corpus_id()
+
+        engine_factory.return_value.dispose.assert_not_called()
+
+    engine_factory.return_value.dispose.assert_called_once()
+
+    assert not hasattr(app.state, "db_engine")
+    assert not hasattr(app.state, "corpus_id")
+
+
+def test_invalid_queries_are_not_persisted(
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+) -> None:
+    _, _, save_history = history_mocks
+    _, build_pipeline = factories
+
+    app = create_app(
+        data_dir=Path("test-data"),
+        device="cpu",
+        database_url="postgresql+psycopg://sra@localhost/sra",
+    )
+
+    build_pipeline.return_value.search.side_effect = InvalidQueryError("Invalid query")
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/retrieve",
+            json={"question": ""},
+        )
+
+        assert response.status_code == 422
+
+        build_pipeline.return_value.search.assert_not_called()
+
+        response = client.post(
+            "/retrieve",
+            json={"question": "Attention"},
+        )
+
+        assert response.status_code == 422
+
+        save_history.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (
+            OperationalError(
+                None,
+                None,
+                RuntimeError("internal database details"),
+            ),
+            503,
+        ),
+        (
+            IntegrityError(
+                None,
+                None,
+                RuntimeError("internal database details"),
+            ),
+            500,
+        ),
+    ],
+    ids=["database_unavailable", "integrity_error"],
+)
+def test_history_failure_and_recovery(
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+    results: tuple[RetrievalResult, ...],
+    error: SQLAlchemyError,
+    expected_status: int,
+) -> None:
+    _, _, save_history = history_mocks
+    _, build_pipeline = factories
+
+    build_pipeline.return_value.search.return_value = results
+
+    app = create_app(
+        data_dir=Path("test-data"),
+        device="cpu",
+        database_url="postgresql+psycopg://sra@localhost/sra",
+    )
+
+    save_history.side_effect = error
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/retrieve",
+            json={"question": "Attention"},
+        )
+
+        assert response.status_code == expected_status
+
+        assert "internal database details" not in response.text
+        assert "X-SRA-Request-ID" not in response.headers
+        assert not app.state.inference_lock.locked()
+
+        save_history.side_effect = None
+
+        response = client.post(
+            "/retrieve",
+            json={"question": "Attention"},
+        )
+
+        assert response.status_code == 200
+        assert len(response.json()["results"]) == len(results)
+        assert "X-SRA-Request-ID" in response.headers
+        assert save_history.call_count == 2
+
+
+def test_history_startup_failure(
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+) -> None:
+    engine_factory, database_check, _ = history_mocks
+    load_data, build_pipeline = factories
+
+    database_check.side_effect = RuntimeError(
+        "Required corpus snapshot is not imported"
+    )
+
+    app = create_app(
+        data_dir=Path("test-data"),
+        device="cpu",
+        database_url="postgresql+psycopg://sra@localhost/sra",
+    )
+
+    with (
+        pytest.raises(
+            RuntimeError,
+            match="Required corpus snapshot",
+        ),
+        TestClient(app),
+    ):
+        pytest.fail("Application must not start")
+
+    load_data.assert_not_called()
+    build_pipeline.assert_not_called()
+
+    engine_factory.return_value.dispose.assert_called_once()
+
+    assert not hasattr(app.state, "pipeline")
+    assert not hasattr(app.state, "db_engine")
