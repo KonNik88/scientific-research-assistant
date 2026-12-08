@@ -23,6 +23,7 @@ from sqlalchemy.exc import (
 
 from sra import dense, frozen_corpus, reranking
 from sra.corpus import SourceParagraph
+from sra.corpus_api import router as corpus_router
 from sra.db.history import (
     check_history_database,
     save_search_history,
@@ -340,6 +341,8 @@ def create_app(
             )
 
         return retrieval_response
+
+    app.include_router(corpus_router)
 
     return app
 

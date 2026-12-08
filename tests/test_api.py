@@ -1,3 +1,4 @@
+import os
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -771,3 +772,181 @@ def test_history_startup_failure(
 
     assert not hasattr(app.state, "pipeline")
     assert not hasattr(app.state, "db_engine")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/papers",
+        "/papers/missing-paper",
+        "/paragraphs/missing-paragraph",
+    ],
+    ids=[
+        "papers",
+        "paper_detail",
+        "paragraph_detail",
+    ],
+)
+def test_corpus_endpoints_without_database(
+    client: TestClient,
+    path: str,
+) -> None:
+    response = client.get(path)
+
+    assert response.status_code == 503
+
+    assert response.json() == {"detail": "Corpus database is unavailable"}
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (
+            OperationalError(
+                None,
+                None,
+                RuntimeError("internal database details"),
+            ),
+            503,
+        ),
+        (
+            IntegrityError(
+                None,
+                None,
+                RuntimeError("internal database details"),
+            ),
+            500,
+        ),
+    ],
+    ids=["unavailable", "internal_error"],
+)
+def test_corpus_database_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+    error: SQLAlchemyError,
+    expected_status: int,
+) -> None:
+    monkeypatch.setattr(
+        "sra.corpus_api.list_papers",
+        Mock(side_effect=error),
+    )
+
+    app = create_app(
+        data_dir=Path("test-data"),
+        device="cpu",
+        database_url="postgresql+psycopg://sra@localhost/sra",
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/papers")
+
+        assert response.status_code == expected_status
+
+        assert "internal database details" not in response.text
+
+
+def test_corpus_reads_from_postgresql(
+    factories: tuple[Mock, Mock],
+) -> None:
+    database_url = os.environ.get("SRA_TEST_DATABASE_URL")
+
+    if not database_url:
+        pytest.skip("SRA_TEST_DATABASE_URL is not configured")
+
+    corpus = frozen_corpus.load_frozen_corpus(Path("research/data"))
+
+    load_data, build_pipeline = factories
+    load_data.return_value.corpus = corpus
+
+    corpus_id = frozen_corpus.frozen_corpus_id()
+
+    expected_paper_ids = sorted({paragraph.paper_id for paragraph in corpus})
+
+    app = create_app(
+        data_dir=Path("research/data"),
+        device="cpu",
+        database_url=database_url,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/papers")
+
+        assert response.status_code == 200
+
+        papers = response.json()
+
+        assert len(papers) == 22
+
+        assert [paper["paper_id"] for paper in papers] == expected_paper_ids
+
+        assert all(paper["corpus_id"] == corpus_id for paper in papers)
+
+        assert sum(paper["paragraph_count"] for paper in papers) == len(corpus)
+
+        first_page = client.get(
+            "/papers",
+            params={"limit": 2, "offset": 0},
+        )
+
+        second_page = client.get(
+            "/papers",
+            params={"limit": 2, "offset": 2},
+        )
+
+        assert first_page.status_code == 200
+        assert second_page.status_code == 200
+
+        assert first_page.json() == papers[:2]
+        assert second_page.json() == papers[2:4]
+
+        empty_page = client.get(
+            "/papers",
+            params={"limit": 2, "offset": 1000},
+        )
+
+        assert empty_page.status_code == 200
+        assert empty_page.json() == []
+
+        target = corpus[0]
+
+        expected_paragraphs = [
+            paragraph for paragraph in corpus if paragraph.paper_id == target.paper_id
+        ]
+
+        response = client.get(f"/papers/{target.paper_id}")
+
+        assert response.status_code == 200
+
+        paper = response.json()
+
+        assert paper["corpus_id"] == corpus_id
+        assert paper["paper_id"] == target.paper_id
+
+        assert paper["source_sha256"] == target.source_sha256
+        assert paper["main_tex"] == target.main_tex
+
+        assert paper["paragraph_count"] == len(expected_paragraphs)
+
+        assert [item["source_id"] for item in paper["paragraphs"]] == [
+            paragraph.source_id for paragraph in expected_paragraphs
+        ]
+
+        for target in (corpus[0], corpus[-1]):
+            response = client.get(f"/paragraphs/{target.source_id}")
+
+            assert response.status_code == 200
+
+            assert response.json() == target.model_dump(mode="json")
+
+        assert client.get("/papers/missing-paper").status_code == 404
+
+        assert client.get("/paragraphs/missing-paragraph").status_code == 404
+
+        assert client.get("/papers?limit=0").status_code == 422
+
+        assert client.get("/papers?limit=101").status_code == 422
+
+        assert client.get("/papers?offset=-1").status_code == 422
+
+    build_pipeline.return_value.search.assert_not_called()
