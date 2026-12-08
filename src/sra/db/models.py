@@ -4,6 +4,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -166,6 +168,51 @@ class Paragraph(Base):
     )
 
 
+class User(Base):
+    """Registered user of the research assistant."""
+
+    __tablename__ = "users"
+
+    __table_args__ = (
+        CheckConstraint(
+            "username ~ '^[a-z][a-z0-9_]{2,63}$'",
+            name="ck_users_username_format",
+        ),
+        UniqueConstraint(
+            "username",
+            name="uq_users_username",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid4,
+    )
+
+    username: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    password_hash: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("true"),
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("now()"),
+    )
+
+
 class SearchRequest(Base):
     """Persisted scientific retrieval request."""
 
@@ -193,12 +240,28 @@ class SearchRequest(Base):
             "ix_search_requests_created_at",
             "created_at",
         ),
+        Index(
+            "ix_search_requests_user_created_at_id",
+            "user_id",
+            "created_at",
+            "id",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
         Uuid,
         primary_key=True,
         default=uuid4,
+    )
+
+    user_id: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey(
+            "users.id",
+            name="fk_search_requests_user_id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
     )
 
     corpus_id: Mapped[str] = mapped_column(
