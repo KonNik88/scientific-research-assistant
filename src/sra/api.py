@@ -22,6 +22,7 @@ from sqlalchemy.exc import (
 )
 
 from sra import dense, frozen_corpus, reranking
+from sra.auth_api import BearerCredentials, require_auth_context, require_current_user
 from sra.auth_api import router as auth_router
 from sra.corpus import SourceParagraph
 from sra.corpus_api import router as corpus_router
@@ -232,18 +233,25 @@ def create_app(
 
     @app.post(
         "/retrieve",
-        responses={503: {"description": "Pipeline or persistence unavailable"}},
+        responses={
+            401: {"description": "Authentication required in database mode"},
+            503: {"description": "Pipeline, authentication or persistence unavailable"},
+        },
     )
     def retrieve(
         payload: RetrievalRequest,
         request: Request,
         response: Response,
+        credentials: BearerCredentials,
     ) -> RetrievalResponse:
         """Rank source paragraphs for an English scientific question.
 
         Each hit includes original LaTeX and source coordinates.
         The score is the cross-encoder relevance score.
         top_k limits the final response.
+
+        PostgreSQL mode requires a Bearer token and returns X-SRA-Request-ID
+        for the saved search. Standalone searches require no token.
 
         Invalid payloads, queries without searchable tokens and queries
         beyond the dense encoder token budget return HTTP 422.
@@ -258,6 +266,13 @@ def create_app(
                 status_code=503,
                 detail="Retrieval pipeline is not initialized",
             )
+
+        user = None
+        if (
+            request.app.state.db_engine is not None
+            or request.app.state.jwt_secret is not None
+        ):
+            user = require_current_user(require_auth_context(request), credentials)
 
         try:
             with request.app.state.inference_lock:
@@ -293,9 +308,8 @@ def create_app(
             ]
         )
 
-        engine: Engine | None = request.app.state.db_engine
-
-        if engine is not None:
+        if user is not None:
+            engine: Engine = request.app.state.db_engine
             info: ServiceInfo = request.app.state.info
             corpus_id: str = request.app.state.corpus_id
 
@@ -304,6 +318,7 @@ def create_app(
             try:
                 request_id = save_search_history(
                     engine,
+                    user_id=user.id,
                     corpus_id=corpus_id,
                     question=payload.question,
                     top_k=payload.top_k,

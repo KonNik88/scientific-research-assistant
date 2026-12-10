@@ -88,6 +88,7 @@ def _validate_history(
 def save_search_history(
     engine: Engine,
     *,
+    user_id: UUID,
     corpus_id: str,
     question: str,
     top_k: int,
@@ -95,7 +96,11 @@ def save_search_history(
     inference_ms: float,
     results: Sequence[RetrievalResult],
 ) -> UUID:
-    """Atomically save a retrieval request and its ranked results."""
+    """Atomically save an authenticated user's request and ranked results."""
+
+    # Legacy rows allow NULL in the database. All new searches need an owner.
+    if not isinstance(user_id, UUID):
+        raise ValueError("A user UUID is required")
 
     _validate_history(
         question,
@@ -110,6 +115,7 @@ def save_search_history(
         session.add(
             SearchRequest(
                 id=request_id,
+                user_id=user_id,
                 corpus_id=corpus_id,
                 question=question,
                 top_k=top_k,

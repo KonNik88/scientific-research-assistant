@@ -2,9 +2,10 @@ import os
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier, Lock
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -19,8 +20,23 @@ from sqlalchemy.exc import (
 from sra import dense, frozen_corpus, reranking
 from sra.api import create_app
 from sra.corpus import SourceParagraph, SourceSpan
+from sra.db.users import UserIdentity
 from sra.pipeline import CANDIDATE_DEPTH
 from sra.retrieval import InvalidQueryError, RetrievalResult
+from sra.security import create_access_token
+
+TEST_SECRET = "test-secret-" + "a" * 64
+TEST_USER = UserIdentity(id=uuid4(), username="researcher")
+
+
+def _bearer(secret: str = TEST_SECRET) -> str:
+    return f"Bearer {create_access_token(TEST_USER.id, secret)}"
+
+
+def _expired_bearer() -> str:
+    with patch("sra.security.datetime") as clock:
+        clock.now.return_value = datetime.now(UTC) - timedelta(days=1)
+        return _bearer()
 
 
 @pytest.fixture
@@ -94,7 +110,7 @@ def clear_database_environment(
         "SRA_DATABASE_URL",
         raising=False,
     )
-    monkeypatch.setenv("SRA_JWT_SECRET", "test-secret-" + "a" * 64)
+    monkeypatch.setenv("SRA_JWT_SECRET", TEST_SECRET)
 
 
 def test_lifespan(
@@ -243,6 +259,7 @@ def test_retrieve(
     )
 
     assert response.status_code == 200
+    assert "X-SRA-Request-ID" not in response.headers
     assert response.json() == {
         "results": [
             {
@@ -505,6 +522,9 @@ def test_openapi_contract(client: TestClient) -> None:
     assert "get" in paths["/info"]
     assert "get" in paths["/health"]
     assert "post" in paths["/retrieve"]
+    assert paths["/retrieve"]["post"]["security"] == [{"HTTPBearer": []}]
+    assert schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
+    assert "401" in paths["/retrieve"]["post"]["responses"]
 
     request_schema = paths["/retrieve"]["post"]["requestBody"]["content"][
         "application/json"
@@ -529,6 +549,13 @@ def test_openapi_contract(client: TestClient) -> None:
     assert "SourceSpan" in schemas
 
     assert client.get("/docs").status_code == 200
+
+
+@pytest.fixture
+def active_user_mock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    lookup = Mock(return_value=TEST_USER)
+    monkeypatch.setattr("sra.auth_api.get_active_user", lookup)
+    return lookup
 
 
 @pytest.fixture
@@ -557,6 +584,75 @@ def history_mocks(
     return engine_factory, database_check, save_history
 
 
+@pytest.fixture
+def database_client(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    history_mocks: tuple[Mock, Mock, Mock],
+) -> Iterator[TestClient]:
+    monkeypatch.setenv("SRA_DATABASE_URL", "postgresql+psycopg://localhost/sra")
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Basic invalid", "Bearer invalid", _bearer("b" * 64), _expired_bearer()],
+    ids=["missing", "basic", "malformed", "wrong_secret", "expired"],
+)
+def test_retrieve_rejects_invalid_credentials_before_search(
+    database_client: TestClient,
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+    active_user_mock: Mock,
+    authorization: str | None,
+) -> None:
+    headers = {"Authorization": authorization} if authorization else {}
+    response = database_client.post(
+        "/retrieve", json={"question": "Attention"}, headers=headers
+    )
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert "X-SRA-Request-ID" not in response.headers
+    active_user_mock.assert_not_called()
+    factories[1].return_value.search.assert_not_called()
+    history_mocks[2].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (None, 401),
+        (OperationalError(None, None, RuntimeError("private details")), 503),
+        (SQLAlchemyError("private details"), 500),
+    ],
+    ids=["missing_or_inactive", "database_unavailable", "query_error"],
+)
+def test_retrieve_requires_active_user_before_search(
+    database_client: TestClient,
+    factories: tuple[Mock, Mock],
+    history_mocks: tuple[Mock, Mock, Mock],
+    active_user_mock: Mock,
+    error: SQLAlchemyError | None,
+    status: int,
+) -> None:
+    active_user_mock.return_value = None
+    active_user_mock.side_effect = error
+    response = database_client.post(
+        "/retrieve",
+        json={"question": "Attention"},
+        headers={"Authorization": _bearer()},
+    )
+    assert response.status_code == status
+    assert "private details" not in response.text
+    assert "X-SRA-Request-ID" not in response.headers
+    active_user_mock.assert_called_once_with(
+        history_mocks[0].return_value, TEST_USER.id
+    )
+    factories[1].return_value.search.assert_not_called()
+    history_mocks[2].assert_not_called()
+
+
 @pytest.mark.parametrize(
     "explicit_url",
     [False, True],
@@ -564,6 +660,7 @@ def history_mocks(
 )
 def test_retrieve_persists_history(
     monkeypatch: pytest.MonkeyPatch,
+    active_user_mock: Mock,
     factories: tuple[Mock, Mock],
     history_mocks: tuple[Mock, Mock, Mock],
     results: tuple[RetrievalResult, ...],
@@ -609,6 +706,7 @@ def test_retrieve_persists_history(
                 "question": "What is attention?",
                 "top_k": 2,
             },
+            headers={"Authorization": _bearer()},
         )
 
         assert response.status_code == 200
@@ -618,11 +716,15 @@ def test_retrieve_persists_history(
         assert len(response.json()["results"]) == 2
 
         save_history.assert_called_once()
+        active_user_mock.assert_called_once_with(
+            engine_factory.return_value, TEST_USER.id
+        )
 
         args = save_history.call_args.args
         kwargs = save_history.call_args.kwargs
 
         assert args == (engine_factory.return_value,)
+        assert kwargs["user_id"] == TEST_USER.id
         assert kwargs["question"] == "What is attention?"
         assert kwargs["top_k"] == 2
         assert kwargs["results"] == results
@@ -640,6 +742,7 @@ def test_retrieve_persists_history(
 
 def test_invalid_queries_are_not_persisted(
     factories: tuple[Mock, Mock],
+    active_user_mock: Mock,
     history_mocks: tuple[Mock, Mock, Mock],
 ) -> None:
     _, _, save_history = history_mocks
@@ -654,6 +757,11 @@ def test_invalid_queries_are_not_persisted(
     build_pipeline.return_value.search.side_effect = InvalidQueryError("Invalid query")
 
     with TestClient(app) as client:
+        client.headers["Authorization"] = _bearer()
+        injected = client.post(
+            "/retrieve", json={"question": "Attention", "user_id": str(uuid4())}
+        )
+        assert injected.status_code == 422
         response = client.post(
             "/retrieve",
             json={"question": ""},
@@ -697,6 +805,7 @@ def test_invalid_queries_are_not_persisted(
 )
 def test_history_failure_and_recovery(
     factories: tuple[Mock, Mock],
+    active_user_mock: Mock,
     history_mocks: tuple[Mock, Mock, Mock],
     results: tuple[RetrievalResult, ...],
     error: SQLAlchemyError,
@@ -716,6 +825,7 @@ def test_history_failure_and_recovery(
     save_history.side_effect = error
 
     with TestClient(app) as client:
+        client.headers["Authorization"] = _bearer()
         response = client.post(
             "/retrieve",
             json={"question": "Attention"},
