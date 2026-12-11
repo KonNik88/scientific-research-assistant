@@ -1,15 +1,20 @@
-"""Transactional persistence of scientific retrieval history."""
+"""Persistence and owner-scoped reading of scientific retrieval history."""
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from math import isfinite
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import and_, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from sra.db.corpus_read import to_source_paragraph
 from sra.db.models import (
     CorpusSnapshot,
+    Paper,
+    Paragraph,
     SearchRequest,
     SearchResult,
     User,
@@ -140,3 +145,121 @@ def save_search_history(
         )
 
     return request_id
+
+
+class HistorySummary(BaseModel):
+    """Metadata of a stored scientific search."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    corpus_id: str
+    question: str
+    top_k: int
+    inference_ms: float
+    created_at: datetime
+
+
+class HistoryDetail(HistorySummary):
+    """Stored search with its original ranking and pipeline metadata."""
+
+    pipeline_metadata: dict[str, object]
+    results: list[RetrievalResult]
+
+
+def list_search_history(
+    engine: Engine,
+    *,
+    user_id: UUID,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[HistorySummary]:
+    """List only the owner's searches, newest first."""
+    if not isinstance(user_id, UUID):
+        raise ValueError("A user UUID is required")
+
+    statement = (
+        select(
+            SearchRequest.id,
+            SearchRequest.corpus_id,
+            SearchRequest.question,
+            SearchRequest.top_k,
+            SearchRequest.inference_ms,
+            SearchRequest.created_at,
+        )
+        .where(SearchRequest.user_id == user_id)
+        .order_by(SearchRequest.created_at.desc(), SearchRequest.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+    with Session(engine) as session:
+        return [
+            HistorySummary.model_validate(row) for row in session.execute(statement)
+        ]
+
+
+def get_search_history(
+    engine: Engine,
+    *,
+    user_id: UUID,
+    request_id: UUID,
+) -> HistoryDetail | None:
+    """Read an owned search and its results from the original corpus snapshot."""
+    if not isinstance(user_id, UUID):
+        raise ValueError("A user UUID is required")
+
+    statement = (
+        select(SearchRequest, SearchResult, Paragraph, Paper)
+        .select_from(SearchRequest)
+        .outerjoin(
+            SearchResult,
+            and_(
+                SearchResult.request_id == SearchRequest.id,
+                SearchResult.corpus_id == SearchRequest.corpus_id,
+            ),
+        )
+        .outerjoin(
+            Paragraph,
+            and_(
+                Paragraph.corpus_id == SearchResult.corpus_id,
+                Paragraph.source_id == SearchResult.source_id,
+            ),
+        )
+        .outerjoin(
+            Paper,
+            and_(
+                Paper.corpus_id == Paragraph.corpus_id,
+                Paper.paper_id == Paragraph.paper_id,
+            ),
+        )
+        .where(SearchRequest.id == request_id, SearchRequest.user_id == user_id)
+        .order_by(SearchResult.rank)
+    )
+
+    with Session(engine) as session:
+        rows = session.execute(statement).all()
+        if not rows:
+            return None
+
+        request = rows[0][0]
+        results = []
+        for _, result, paragraph, paper in rows:
+            if result is None:
+                continue
+            if paragraph is None or paper is None:
+                raise RuntimeError("Stored search result has no source paragraph")
+
+            results.append(
+                RetrievalResult(
+                    rank=result.rank,
+                    score=result.score,
+                    paragraph=to_source_paragraph(paragraph, paper),
+                )
+            )
+
+        return HistoryDetail(
+            **HistorySummary.model_validate(request).model_dump(),
+            pipeline_metadata=request.pipeline_metadata,
+            results=results,
+        )

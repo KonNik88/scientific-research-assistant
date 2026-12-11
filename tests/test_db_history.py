@@ -1,25 +1,34 @@
 import os
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from sra.api import create_app
-from sra.db.history import _validate_history, save_search_history
+from sra.db.history import (
+    _validate_history,
+    get_search_history,
+    list_search_history,
+    save_search_history,
+)
 from sra.db.models import SearchRequest, SearchResult, User
 from sra.db.session import create_db_engine
 from sra.db.users import UserIdentity, create_user
 from sra.frozen_corpus import frozen_corpus_id, load_frozen_corpus
+from sra.history_api import router as history_router
 from sra.retrieval import RetrievalResult
+from sra.security import create_access_token
 
 
 @pytest.fixture(scope="module")
@@ -303,6 +312,20 @@ def test_authenticated_retrieve_records_owner_and_ranked_results(
         hits = response.json()["results"]
         assert len(hits) == len(results)
 
+        history = client.get("/history")
+        assert history.status_code == 200
+        assert history.headers["Cache-Control"] == "no-store"
+        assert [row["id"] for row in history.json()] == [str(request_id)]
+
+        detail = client.get(f"/history/{request_id}")
+        assert detail.status_code == 200
+        assert detail.headers["Cache-Control"] == "no-store"
+        assert detail.json()["id"] == str(request_id)
+        assert detail.json()["question"] == question
+        assert detail.json()["results"] == hits
+        assert detail.json()["pipeline_metadata"]["device"] == "cpu"
+        pipeline.search.assert_called_once()
+
     with Session(history_engine) as session:
         request = session.get(SearchRequest, request_id)
         assert request is not None
@@ -316,3 +339,139 @@ def test_authenticated_retrieve_records_owner_and_ranked_results(
         assert rows == [
             (hit["rank"], hit["paragraph"]["source_id"], hit["score"]) for hit in hits
         ]
+
+
+def test_read_search_history(
+    history_engine: Engine,
+    account: tuple[UserIdentity, str],
+    results: tuple[RetrievalResult, ...],
+) -> None:
+    owner = account[0]
+    other = create_user(
+        history_engine, username=f"history_{uuid4().hex}", password=uuid4().hex
+    )
+    legacy_id = uuid4()
+    corpus_id = frozen_corpus_id()
+
+    def save(user_id: UUID, hits: tuple[RetrievalResult, ...]) -> UUID:
+        return save_search_history(
+            history_engine,
+            user_id=user_id,
+            corpus_id=corpus_id,
+            question="History read test",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=12.5,
+            results=hits,
+        )
+
+    try:
+        first_id = save(owner.id, results)
+        second_id = save(owner.id, results)
+        empty_id = save(owner.id, ())
+        other_id = save(other.id, results)
+        created_at = datetime.now(UTC)
+
+        with Session(history_engine) as session, session.begin():
+            session.execute(
+                update(SearchRequest)
+                .where(SearchRequest.id.in_([first_id, second_id]))
+                .values(created_at=created_at)
+            )
+            session.execute(
+                update(SearchRequest)
+                .where(SearchRequest.id == empty_id)
+                .values(created_at=created_at - timedelta(seconds=1))
+            )
+            session.add(
+                SearchRequest(
+                    id=legacy_id,
+                    user_id=None,
+                    corpus_id=corpus_id,
+                    question="Legacy test",
+                    top_k=1,
+                    pipeline_metadata={},
+                    inference_ms=1.0,
+                )
+            )
+
+        expected_ids = sorted([first_id, second_id], reverse=True) + [empty_id]
+        rows = list_search_history(history_engine, user_id=owner.id)
+        assert [row.id for row in rows] == expected_ids
+
+        page = list_search_history(history_engine, user_id=owner.id, limit=1, offset=1)
+        assert [row.id for row in page] == expected_ids[1:2]
+        assert list_search_history(history_engine, user_id=owner.id, offset=3) == []
+
+        other_rows = list_search_history(history_engine, user_id=other.id)
+        assert [row.id for row in other_rows] == [other_id]
+
+        detail = get_search_history(
+            history_engine, user_id=owner.id, request_id=first_id
+        )
+        assert detail is not None
+        assert detail.question == "History read test"
+        assert detail.corpus_id == corpus_id
+        assert detail.top_k == 2
+        assert detail.inference_ms == 12.5
+        assert detail.created_at == created_at
+        assert detail.pipeline_metadata == {"device": "cpu"}
+        assert detail.results == list(results)
+
+        empty = get_search_history(
+            history_engine, user_id=owner.id, request_id=empty_id
+        )
+        assert empty is not None
+        assert empty.results == []
+
+        for request_id in (other_id, legacy_id, uuid4()):
+            assert (
+                get_search_history(
+                    history_engine, user_id=owner.id, request_id=request_id
+                )
+                is None
+            )
+
+        app = FastAPI()
+        app.state.db_engine = history_engine
+        app.state.jwt_secret = uuid4().hex
+        app.include_router(history_router)
+
+        with TestClient(app) as client:
+            owner_token = create_access_token(owner.id, app.state.jwt_secret)
+            client.headers["Authorization"] = f"Bearer {owner_token}"
+            response = client.get("/history")
+            assert response.status_code == 200
+            assert [row["id"] for row in response.json()] == [
+                str(request_id) for request_id in expected_ids
+            ]
+            for request_id in (other_id, legacy_id, uuid4()):
+                response = client.get(f"/history/{request_id}")
+                assert response.status_code == 404
+                assert response.json() == {"detail": "Search not found"}
+
+            other_token = create_access_token(other.id, app.state.jwt_secret)
+            client.headers["Authorization"] = f"Bearer {other_token}"
+            response = client.get("/history")
+            assert response.status_code == 200
+            assert [row["id"] for row in response.json()] == [str(other_id)]
+            assert client.get(f"/history/{first_id}").status_code == 404
+            assert client.get(f"/history/{other_id}").status_code == 200
+
+    finally:
+        with Session(history_engine) as session, session.begin():
+            session.execute(
+                delete(SearchRequest).where(
+                    (SearchRequest.user_id == other.id)
+                    | (SearchRequest.id == legacy_id)
+                )
+            )
+            session.execute(delete(User).where(User.id == other.id))
+
+
+def test_read_search_history_rejects_null_owner() -> None:
+    engine = Mock(spec=Engine)
+    with pytest.raises(ValueError, match="user UUID"):
+        list_search_history(engine, user_id=cast(UUID, None))
+    with pytest.raises(ValueError, match="user UUID"):
+        get_search_history(engine, user_id=cast(UUID, None), request_id=uuid4())

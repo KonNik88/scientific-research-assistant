@@ -32,6 +32,7 @@ from sra.db.history import (
 )
 from sra.db.session import create_db_engine
 from sra.frozen_corpus import load_frozen_dense_corpus
+from sra.history_api import router as history_router
 from sra.pipeline import CANDIDATE_DEPTH, RetrievalPipeline
 from sra.retrieval import InvalidQueryError
 from sra.security import get_jwt_secret
@@ -367,6 +368,7 @@ def create_app(
 
     app.include_router(corpus_router)
     app.include_router(auth_router)
+    app.include_router(history_router)
 
     return app
 

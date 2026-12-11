@@ -162,17 +162,22 @@ def get_paragraph(
 
         paragraph, paper = row
 
-        return SourceParagraph(
-            source_id=paragraph.source_id,
-            paper_id=paragraph.paper_id,
-            source_sha256=paper.source_sha256,
-            main_tex=paper.main_tex,
-            section_index=paragraph.section_index,
-            section_title_latex=paragraph.section_title_latex,
-            assembled_start=paragraph.assembled_start,
-            assembled_end=paragraph.assembled_end,
-            source_spans=tuple(
-                SourceSpan.model_validate(span) for span in paragraph.source_spans
-            ),
-            raw_latex=paragraph.raw_latex,
-        )
+        return to_source_paragraph(paragraph, paper)
+
+
+def to_source_paragraph(paragraph: Paragraph, paper: Paper) -> SourceParagraph:
+    """Reconstruct original text and provenance from versioned corpus rows."""
+    return SourceParagraph(
+        source_id=paragraph.source_id,
+        paper_id=paragraph.paper_id,
+        source_sha256=paper.source_sha256,
+        main_tex=paper.main_tex,
+        section_index=paragraph.section_index,
+        section_title_latex=paragraph.section_title_latex,
+        assembled_start=paragraph.assembled_start,
+        assembled_end=paragraph.assembled_end,
+        source_spans=tuple(
+            SourceSpan.model_validate(span) for span in paragraph.source_spans
+        ),
+        raw_latex=paragraph.raw_latex,
+    )
