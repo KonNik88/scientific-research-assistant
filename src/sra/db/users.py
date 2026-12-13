@@ -13,6 +13,7 @@ from sra.db.models import User
 from sra.security import hash_password, verify_password
 
 USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{2,63}")
+USER_ROLES = ("user", "admin")
 
 MIN_PASSWORD_LENGTH = 15
 MAX_PASSWORD_LENGTH = 128
@@ -26,6 +27,7 @@ class UserIdentity:
 
     id: UUID
     username: str
+    role: str = "user"
 
 
 class DuplicateUsernameError(ValueError):
@@ -55,10 +57,14 @@ def create_user(
     *,
     username: str,
     password: str,
+    role: str = "user",
 ) -> UserIdentity:
     """Create a user without storing the plaintext password."""
     validate_username(username)
     validate_password(password)
+
+    if role not in USER_ROLES:
+        raise ValueError("Role must be user or admin")
 
     user_id = uuid4()
     password_hash = hash_password(password)
@@ -69,6 +75,7 @@ def create_user(
             id=user_id,
             username=username,
             password_hash=password_hash,
+            role=role,
         )
         .on_conflict_do_nothing(
             constraint="uq_users_username",
@@ -85,6 +92,7 @@ def create_user(
     return UserIdentity(
         id=user_id,
         username=username,
+        role=role,
     )
 
 
@@ -112,6 +120,7 @@ def authenticate_user(
             else UserIdentity(
                 id=user.id,
                 username=user.username,
+                role=user.role,
             )
         )
 
@@ -135,4 +144,5 @@ def get_active_user(
         return UserIdentity(
             id=user.id,
             username=user.username,
+            role=user.role,
         )

@@ -1,5 +1,6 @@
 """Tests for HTTP authentication and user identity."""
 
+from dataclasses import replace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -28,11 +29,16 @@ USER = UserIdentity(
 @pytest.fixture
 def app() -> FastAPI:
     application = FastAPI()
-
     application.state.db_engine = MagicMock(spec=Engine)
     application.state.jwt_secret = TEST_SECRET
 
     application.include_router(auth_api.router)
+
+    @application.get("/admin-test")
+    def admin_endpoint(
+        user: auth_api.AdminUser,
+    ) -> dict[str, str]:
+        return {"role": user.role}
 
     return application
 
@@ -193,25 +199,31 @@ def test_malformed_login_json(
     auth_mock.assert_not_called()
 
 
+@pytest.mark.parametrize("role", ["user", "admin"])
 def test_current_user(
     app: FastAPI,
     client: TestClient,
     active_user_mock: MagicMock,
+    role: str,
 ) -> None:
+    active_user_mock.return_value = replace(
+        USER,
+        role=role,
+    )
+
     response = client.get(
         "/auth/me",
         headers=_authorization_header(),
     )
 
     assert response.status_code == 200
-
     assert response.json() == {
         "id": str(USER.id),
         "username": USER.username,
+        "role": role,
     }
 
     assert response.headers["Cache-Control"] == "no-store"
-
     active_user_mock.assert_called_once_with(
         app.state.db_engine,
         USER.id,
@@ -391,3 +403,106 @@ def test_database_mode_rejects_short_jwt_secret(
 
     engine_factory.assert_not_called()
     loader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("role", "expected_status"),
+    [
+        ("admin", 200),
+        ("user", 403),
+        ("unknown", 403),
+    ],
+)
+def test_admin_access(
+    client: TestClient,
+    active_user_mock: MagicMock,
+    role: str,
+    expected_status: int,
+) -> None:
+    active_user_mock.return_value = replace(
+        USER,
+        role=role,
+    )
+
+    response = client.get(
+        "/admin-test",
+        headers=_authorization_header(),
+    )
+
+    assert response.status_code == expected_status
+
+    if expected_status == 200:
+        assert response.json() == {"role": "admin"}
+    else:
+        assert response.json() == {
+            "detail": "Administrator privileges required",
+        }
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Bearer invalid"],
+)
+def test_admin_access_requires_authentication(
+    client: TestClient,
+    active_user_mock: MagicMock,
+    authorization: str | None,
+) -> None:
+    headers = {"Authorization": authorization} if authorization is not None else {}
+
+    response = client.get(
+        "/admin-test",
+        headers=headers,
+    )
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+    active_user_mock.assert_not_called()
+
+
+def test_admin_access_requires_active_user(
+    client: TestClient,
+    active_user_mock: MagicMock,
+) -> None:
+    active_user_mock.return_value = None
+
+    response = client.get(
+        "/admin-test",
+        headers=_authorization_header(),
+    )
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+def test_admin_access_uses_current_role(
+    client: TestClient,
+    active_user_mock: MagicMock,
+) -> None:
+    headers = _authorization_header()
+
+    active_user_mock.return_value = replace(
+        USER,
+        role="admin",
+    )
+
+    response = client.get(
+        "/admin-test",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    active_user_mock.return_value = replace(
+        USER,
+        role="user",
+    )
+
+    response = client.get(
+        "/admin-test",
+        headers=headers,
+    )
+
+    assert response.status_code == 403
+    assert active_user_mock.call_count == 2

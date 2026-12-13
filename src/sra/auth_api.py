@@ -87,6 +87,7 @@ class UserResponse(BaseModel):
 
     id: UUID
     username: str
+    role: str
 
 
 def require_auth_context(
@@ -191,6 +192,23 @@ CurrentUser = Annotated[
 ]
 
 
+def require_admin(user: CurrentUser) -> UserIdentity:
+    """Require an authenticated user with the admin role."""
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator privileges required",
+        )
+
+    return user
+
+
+AdminUser = Annotated[
+    UserIdentity,
+    Depends(require_admin),
+]
+
+
 @router.post(
     "/login",
     responses={
@@ -242,4 +260,5 @@ def me(
     return UserResponse(
         id=user.id,
         username=user.username,
+        role=user.role,
     )

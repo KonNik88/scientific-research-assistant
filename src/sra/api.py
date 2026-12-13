@@ -36,6 +36,7 @@ from sra.history_api import router as history_router
 from sra.pipeline import CANDIDATE_DEPTH, RetrievalPipeline
 from sra.retrieval import InvalidQueryError
 from sra.security import get_jwt_secret
+from sra.stats_api import router as stats_router
 
 logger = logging.getLogger("uvicorn.error.sra")
 
@@ -369,6 +370,7 @@ def create_app(
     app.include_router(corpus_router)
     app.include_router(auth_router)
     app.include_router(history_router)
+    app.include_router(stats_router)
 
     return app
 

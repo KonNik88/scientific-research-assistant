@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from sra.db.session import create_db_engine
 from sra.db.users import (
+    USER_ROLES,
     DuplicateUsernameError,
     create_user,
     validate_password,
@@ -23,9 +24,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Create a Scientific Research Assistant user.",
     )
     parser.add_argument("username")
+    parser.add_argument(
+        "--role",
+        choices=USER_ROLES,
+        default="user",
+        help="Account role (default: user).",
+    )
 
     args = parser.parse_args(argv)
     username: str = args.username
+    role: str = args.role
 
     try:
         validate_username(username)
@@ -69,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 engine,
                 username=username,
                 password=password,
+                role=role,
             )
         finally:
             engine.dispose()
@@ -87,6 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(f"Created user: {user.username}")
     print(f"User ID: {user.id}")
+    print(f"Role: {user.role}")
 
     return 0
 

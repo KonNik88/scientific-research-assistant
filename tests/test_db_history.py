@@ -32,6 +32,7 @@ from sra.db.models import (
     User,
 )
 from sra.db.session import create_db_engine
+from sra.db.stats import get_system_stats
 from sra.db.users import UserIdentity, create_user
 from sra.frozen_corpus import frozen_corpus_id, load_frozen_corpus
 from sra.history_api import router as history_router
@@ -631,3 +632,263 @@ def test_delete_search_history_rejects_null_owner() -> None:
             Mock(spec=Engine),
             user_id=cast(UUID, None),
         )
+
+
+def test_global_system_stats(
+    history_engine: Engine,
+    account: tuple[UserIdentity, str],
+    results: tuple[RetrievalResult, ...],
+) -> None:
+    owner = account[0]
+    before = get_system_stats(history_engine)
+
+    other = create_user(
+        history_engine,
+        username=f"stats_{uuid4().hex}",
+        password=uuid4().hex,
+    )
+
+    try:
+        save_search_history(
+            history_engine,
+            user_id=owner.id,
+            corpus_id=frozen_corpus_id(),
+            question="Statistics test with results",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=100.0,
+            results=results,
+        )
+
+        save_search_history(
+            history_engine,
+            user_id=other.id,
+            corpus_id=frozen_corpus_id(),
+            question="Statistics test without results",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=200.0,
+            results=(),
+        )
+
+        after = get_system_stats(history_engine)
+
+        assert after.registered_users == before.registered_users + 1
+        assert after.saved_requests == before.saved_requests + 2
+        assert after.saved_results == before.saved_results + len(results)
+
+        previous_total_ms = (before.mean_inference_ms or 0.0) * before.saved_requests
+
+        expected_mean = (previous_total_ms + 100.0 + 200.0) / (
+            before.saved_requests + 2
+        )
+
+        assert after.mean_inference_ms == pytest.approx(expected_mean)
+
+        assert (
+            delete_search_history(
+                history_engine,
+                user_id=owner.id,
+            )
+            == 1
+        )
+
+        remaining = get_system_stats(history_engine)
+
+        assert remaining.registered_users == before.registered_users + 1
+        assert remaining.saved_requests == before.saved_requests + 1
+        assert remaining.saved_results == before.saved_results
+
+        expected_remaining_mean = (previous_total_ms + 200.0) / (
+            before.saved_requests + 1
+        )
+
+        assert remaining.mean_inference_ms == pytest.approx(expected_remaining_mean)
+
+    finally:
+        with Session(history_engine) as session, session.begin():
+            session.execute(
+                delete(SearchRequest).where(SearchRequest.user_id == other.id)
+            )
+            session.execute(delete(User).where(User.id == other.id))
+
+
+def test_admin_stats_and_history_isolation(
+    history_engine: Engine,
+    account: tuple[UserIdentity, str],
+    results: tuple[RetrievalResult, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, owner_password = account
+    admin_password = uuid4().hex
+
+    admin = create_user(
+        history_engine,
+        username=f"admin_{uuid4().hex}",
+        password=admin_password,
+        role="admin",
+    )
+
+    try:
+        owner_request_id = save_search_history(
+            history_engine,
+            user_id=owner.id,
+            corpus_id=frozen_corpus_id(),
+            question="Private research question",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=100.0,
+            results=results,
+        )
+
+        admin_request_id = save_search_history(
+            history_engine,
+            user_id=admin.id,
+            corpus_id=frozen_corpus_id(),
+            question="Administrator research question",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=200.0,
+            results=results,
+        )
+
+        monkeypatch.setattr(
+            "sra.api.RetrievalPipeline",
+            Mock(return_value=Mock()),
+        )
+
+        app = create_app(
+            database_url=os.environ["SRA_TEST_DATABASE_URL"],
+            jwt_secret=uuid4().hex,
+            device="cpu",
+        )
+
+        with TestClient(app) as client:
+            response = client.get("/stats")
+            assert response.status_code == 401
+
+            owner_login = client.post(
+                "/auth/login",
+                json={
+                    "username": owner.username,
+                    "password": owner_password,
+                },
+            )
+
+            assert owner_login.status_code == 200
+
+            owner_headers = {
+                "Authorization": (f"Bearer {owner_login.json()['access_token']}"),
+            }
+
+            response = client.get(
+                "/stats",
+                headers=owner_headers,
+            )
+
+            assert response.status_code == 403
+
+            admin_login = client.post(
+                "/auth/login",
+                json={
+                    "username": admin.username,
+                    "password": admin_password,
+                },
+            )
+
+            assert admin_login.status_code == 200
+
+            admin_headers = {
+                "Authorization": (f"Bearer {admin_login.json()['access_token']}"),
+            }
+
+            response = client.get(
+                "/auth/me",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert response.json()["role"] == "admin"
+
+            before = get_system_stats(history_engine)
+
+            response = client.get(
+                "/stats",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert response.json() == before.model_dump(mode="json")
+            assert response.headers["Cache-Control"] == "no-store"
+
+            response = client.get(
+                "/history",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert [row["id"] for row in response.json()] == [str(admin_request_id)]
+
+            response = client.get(
+                f"/history/{owner_request_id}",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 404
+
+            response = client.delete(
+                "/history",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert response.json() == {"deleted_requests": 1}
+
+            response = client.get(
+                f"/history/{owner_request_id}",
+                headers=owner_headers,
+            )
+
+            assert response.status_code == 200
+
+            response = client.get(
+                "/stats",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert response.json()["saved_requests"] == before.saved_requests - 1
+            assert response.json()["saved_results"] == before.saved_results - len(
+                results
+            )
+
+            with (
+                Session(history_engine) as session,
+                session.begin(),
+            ):
+                stored_admin = session.get(User, admin.id)
+
+                assert stored_admin is not None
+                stored_admin.role = "user"
+
+            response = client.get(
+                "/auth/me",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 200
+            assert response.json()["role"] == "user"
+
+            response = client.get(
+                "/stats",
+                headers=admin_headers,
+            )
+
+            assert response.status_code == 403
+
+    finally:
+        with Session(history_engine) as session, session.begin():
+            session.execute(
+                delete(SearchRequest).where(SearchRequest.user_id == admin.id)
+            )
+            session.execute(delete(User).where(User.id == admin.id))

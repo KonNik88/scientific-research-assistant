@@ -49,6 +49,7 @@ def check_history_database(
                 User.username,
                 User.password_hash,
                 User.is_active,
+                User.role,
             ).limit(0)
         )
 

@@ -178,6 +178,10 @@ class User(Base):
             "username ~ '^[a-z][a-z0-9_]{2,63}$'",
             name="ck_users_username_format",
         ),
+        CheckConstraint(
+            "role IN ('user', 'admin')",
+            name="ck_users_role",
+        ),
         UniqueConstraint(
             "username",
             name="uq_users_username",
@@ -198,6 +202,12 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(
         Text,
         nullable=False,
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default=text("'user'"),
     )
 
     is_active: Mapped[bool] = mapped_column(

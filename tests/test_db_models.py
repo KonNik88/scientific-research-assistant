@@ -131,12 +131,15 @@ def test_user_required_columns() -> None:
         "id",
         "username",
         "password_hash",
+        "role",
         "is_active",
         "created_at",
     }
 
     assert not table.c.username.nullable
     assert not table.c.password_hash.nullable
+    assert not table.c.role.nullable
+    assert table.c.role.server_default is not None
     assert not table.c.is_active.nullable
     assert not table.c.created_at.nullable
 
@@ -148,6 +151,7 @@ def test_user_constraints() -> None:
 
     assert "uq_users_username" in constraint_names
     assert "ck_users_username_format" in constraint_names
+    assert "ck_users_role" in constraint_names
 
 
 def test_search_request_user_foreign_key() -> None:

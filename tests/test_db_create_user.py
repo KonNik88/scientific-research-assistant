@@ -34,19 +34,35 @@ def user_creator(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return creator
 
 
+@pytest.mark.parametrize(
+    ("argv", "role"),
+    [
+        (["researcher"], "user"),
+        (["researcher", "--role", "admin"], "admin"),
+    ],
+    ids=["default-user", "admin"],
+)
 def test_create_user_success(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     engine_factory: MagicMock,
     user_creator: MagicMock,
+    argv: list[str],
+    role: str,
 ) -> None:
+    user_creator.return_value = UserIdentity(
+        id=uuid4(),
+        username="researcher",
+        role=role,
+    )
+
     monkeypatch.setattr(
         cli,
         "getpass",
         MagicMock(side_effect=[PASSWORD, PASSWORD]),
     )
 
-    assert cli.main(["researcher"]) == 0
+    assert cli.main(argv) == 0
 
     engine_factory.assert_called_once_with()
 
@@ -54,6 +70,7 @@ def test_create_user_success(
         engine_factory.return_value,
         username="researcher",
         password=PASSWORD,
+        role=role,
     )
 
     engine_factory.return_value.dispose.assert_called_once_with()
@@ -61,6 +78,7 @@ def test_create_user_success(
     captured = capsys.readouterr()
 
     assert "Created user: researcher" in captured.out
+    assert f"Role: {role}" in captured.out
     assert PASSWORD not in captured.out
     assert PASSWORD not in captured.err
 
@@ -183,3 +201,21 @@ def test_invalid_database_configuration(
 
     assert "Invalid database configuration" in captured.err
     assert "Sensitive configuration details" not in captured.err
+
+
+def test_invalid_role(
+    monkeypatch: pytest.MonkeyPatch,
+    engine_factory: MagicMock,
+    user_creator: MagicMock,
+) -> None:
+    password_reader = MagicMock()
+    monkeypatch.setattr(cli, "getpass", password_reader)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["researcher", "--role", "owner"])
+
+    assert exc_info.value.code == 2
+
+    password_reader.assert_not_called()
+    engine_factory.assert_not_called()
+    user_creator.assert_not_called()
