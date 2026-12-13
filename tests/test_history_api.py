@@ -187,3 +187,92 @@ def test_history_database_errors(
     response = client.get(path, headers=auth_headers)
     assert response.status_code == status
     assert "private" not in response.text
+
+
+@pytest.mark.parametrize("count", [3, 0])
+def test_delete_history(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+) -> None:
+    remove = Mock(return_value=count)
+    monkeypatch.setattr(history_api, "delete_search_history", remove)
+
+    response = client.delete(f"/history?user_id={uuid4()}", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_requests": count}
+    assert response.headers["Cache-Control"] == "no-store"
+    remove.assert_called_once_with(app.state.db_engine, user_id=USER.id)
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer invalid"])
+def test_delete_history_requires_authentication(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    authorization: str | None,
+) -> None:
+    remove = Mock()
+    monkeypatch.setattr(history_api, "delete_search_history", remove)
+    headers = {"Authorization": authorization} if authorization else {}
+
+    response = client.delete("/history", headers=headers)
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    remove.assert_not_called()
+
+
+def test_delete_history_requires_active_user(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth_api, "get_active_user", Mock(return_value=None))
+    remove = Mock()
+    monkeypatch.setattr(history_api, "delete_search_history", remove)
+
+    response = client.delete("/history", headers=auth_headers)
+
+    assert response.status_code == 401
+    remove.assert_not_called()
+
+
+def test_delete_history_without_database(
+    app: FastAPI,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.state.db_engine = None
+    app.state.jwt_secret = None
+    remove = Mock()
+    monkeypatch.setattr(history_api, "delete_search_history", remove)
+
+    assert client.delete("/history").status_code == 503
+    remove.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (OperationalError(None, None, Exception("private")), 503),
+        (SQLAlchemyError("private"), 500),
+    ],
+)
+def test_delete_history_database_errors(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: SQLAlchemyError,
+    status: int,
+) -> None:
+    remove = Mock(side_effect=error)
+    monkeypatch.setattr(history_api, "delete_search_history", remove)
+
+    response = client.delete("/history", headers=auth_headers)
+
+    assert response.status_code == status
+    assert "private" not in response.text
+    remove.assert_called_once()

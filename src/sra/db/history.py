@@ -6,7 +6,7 @@ from math import isfinite
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -263,3 +263,26 @@ def get_search_history(
             pipeline_metadata=request.pipeline_metadata,
             results=results,
         )
+
+
+def delete_search_history(
+    engine: Engine,
+    *,
+    user_id: UUID,
+) -> int:
+    """Atomically delete only the owner's searches and return their count."""
+    if not isinstance(user_id, UUID):
+        raise ValueError("A user UUID is required")
+
+    deleted = (
+        delete(SearchRequest)
+        .where(SearchRequest.user_id == user_id)
+        .returning(SearchRequest.id)
+        .cte("deleted_requests")
+    )
+    statement = select(func.count()).select_from(deleted)
+
+    with Session(engine) as session, session.begin():
+        deleted_count = session.execute(statement).scalar_one()
+
+    return deleted_count

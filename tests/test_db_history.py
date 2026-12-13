@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -18,11 +18,19 @@ from sqlalchemy.orm import Session
 from sra.api import create_app
 from sra.db.history import (
     _validate_history,
+    delete_search_history,
     get_search_history,
     list_search_history,
     save_search_history,
 )
-from sra.db.models import SearchRequest, SearchResult, User
+from sra.db.models import (
+    CorpusSnapshot,
+    Paper,
+    Paragraph,
+    SearchRequest,
+    SearchResult,
+    User,
+)
 from sra.db.session import create_db_engine
 from sra.db.users import UserIdentity, create_user
 from sra.frozen_corpus import frozen_corpus_id, load_frozen_corpus
@@ -457,6 +465,24 @@ def test_read_search_history(
             assert [row["id"] for row in response.json()] == [str(other_id)]
             assert client.get(f"/history/{first_id}").status_code == 404
             assert client.get(f"/history/{other_id}").status_code == 200
+            client.headers["Authorization"] = f"Bearer {owner_token}"
+            response = client.delete("/history")
+            assert response.status_code == 200
+            assert response.json() == {"deleted_requests": 3}
+
+            response = client.get("/history")
+            assert response.status_code == 200
+            assert response.json() == []
+            assert client.get(f"/history/{first_id}").status_code == 404
+
+            response = client.delete("/history")
+            assert response.status_code == 200
+            assert response.json() == {"deleted_requests": 0}
+
+            client.headers["Authorization"] = f"Bearer {other_token}"
+            response = client.get(f"/history/{other_id}")
+            assert response.status_code == 200
+            assert response.json()["id"] == str(other_id)
 
     finally:
         with Session(history_engine) as session, session.begin():
@@ -475,3 +501,133 @@ def test_read_search_history_rejects_null_owner() -> None:
         list_search_history(engine, user_id=cast(UUID, None))
     with pytest.raises(ValueError, match="user UUID"):
         get_search_history(engine, user_id=cast(UUID, None), request_id=uuid4())
+
+
+def test_delete_search_history(
+    history_engine: Engine,
+    account: tuple[UserIdentity, str],
+    results: tuple[RetrievalResult, ...],
+) -> None:
+    owner = account[0]
+    other = create_user(
+        history_engine,
+        username=f"history_{uuid4().hex}",
+        password=uuid4().hex,
+    )
+    legacy_id = uuid4()
+    corpus_id = frozen_corpus_id()
+
+    def save(
+        user_id: UUID,
+        hits: tuple[RetrievalResult, ...],
+    ) -> UUID:
+        return save_search_history(
+            history_engine,
+            user_id=user_id,
+            corpus_id=corpus_id,
+            question="History deletion test",
+            top_k=2,
+            pipeline_metadata={"device": "cpu"},
+            inference_ms=12.5,
+            results=hits,
+        )
+
+    try:
+        owned_ids = [
+            save(owner.id, results),
+            save(owner.id, ()),
+        ]
+        other_id = save(other.id, results)
+
+        with Session(history_engine) as session, session.begin():
+            session.add(
+                SearchRequest(
+                    id=legacy_id,
+                    user_id=None,
+                    corpus_id=corpus_id,
+                    question="Legacy deletion test",
+                    top_k=1,
+                    pipeline_metadata={},
+                    inference_ms=1.0,
+                )
+            )
+            session.flush()
+            session.add(
+                SearchResult(
+                    request_id=legacy_id,
+                    corpus_id=corpus_id,
+                    rank=1,
+                    source_id=results[0].paragraph.source_id,
+                    score=results[0].score,
+                )
+            )
+
+        with Session(history_engine) as session:
+            corpus_counts = [
+                session.execute(select(func.count()).select_from(model)).scalar_one()
+                for model in (CorpusSnapshot, Paper, Paragraph)
+            ]
+
+        other_before = get_search_history(
+            history_engine,
+            user_id=other.id,
+            request_id=other_id,
+        )
+        assert other_before is not None
+
+        assert delete_search_history(history_engine, user_id=owner.id) == 2
+
+        assert list_search_history(history_engine, user_id=owner.id) == []
+
+        assert delete_search_history(history_engine, user_id=owner.id) == 0
+
+        assert (
+            get_search_history(
+                history_engine,
+                user_id=other.id,
+                request_id=other_id,
+            )
+            == other_before
+        )
+
+        with Session(history_engine) as session:
+            for request_id in owned_ids:
+                assert session.get(SearchRequest, request_id) is None
+
+            remaining = session.scalars(
+                select(SearchResult).where(SearchResult.request_id.in_(owned_ids))
+            ).all()
+
+            assert not remaining
+
+            legacy = session.get(SearchRequest, legacy_id)
+
+            assert legacy is not None
+            assert legacy.user_id is None
+            assert session.get(SearchResult, (legacy_id, 1)) is not None
+
+            assert session.get(User, owner.id) is not None
+            assert session.get(User, other.id) is not None
+
+            assert [
+                session.execute(select(func.count()).select_from(model)).scalar_one()
+                for model in (CorpusSnapshot, Paper, Paragraph)
+            ] == corpus_counts
+
+    finally:
+        with Session(history_engine) as session, session.begin():
+            session.execute(
+                delete(SearchRequest).where(
+                    (SearchRequest.user_id == other.id)
+                    | (SearchRequest.id == legacy_id)
+                )
+            )
+            session.execute(delete(User).where(User.id == other.id))
+
+
+def test_delete_search_history_rejects_null_owner() -> None:
+    with pytest.raises(ValueError, match="user UUID"):
+        delete_search_history(
+            Mock(spec=Engine),
+            user_id=cast(UUID, None),
+        )

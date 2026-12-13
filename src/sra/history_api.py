@@ -1,4 +1,4 @@
-"""Authenticated endpoints for reading personal search history."""
+"""Authenticated endpoints for managing personal search history."""
 
 import logging
 from collections.abc import Iterator
@@ -7,6 +7,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
@@ -14,6 +15,7 @@ from sra.auth_api import AuthContext, CurrentUser
 from sra.db.history import (
     HistoryDetail,
     HistorySummary,
+    delete_search_history,
     get_search_history,
     list_search_history,
 )
@@ -21,6 +23,10 @@ from sra.db.history import (
 logger = logging.getLogger("uvicorn.error.sra")
 
 router = APIRouter(prefix="/history", tags=["Search history"])
+
+
+class HistoryDeleteResponse(BaseModel):
+    deleted_requests: int = Field(ge=0)
 
 
 @contextmanager
@@ -98,3 +104,26 @@ def history_detail(
 
     response.headers["Cache-Control"] = "no-store"
     return detail
+
+
+@router.delete(
+    "",
+    responses={
+        401: {"description": "Authentication required"},
+        500: {"description": "History operation failed"},
+        503: {"description": "History or authentication unavailable"},
+    },
+)
+def delete_history(
+    user: CurrentUser,
+    context: AuthContext,
+    response: Response,
+) -> HistoryDeleteResponse:
+    """Delete all searches belonging to the authenticated user."""
+    engine, _ = context
+
+    with _database_errors():
+        deleted_count = delete_search_history(engine, user_id=user.id)
+
+    response.headers["Cache-Control"] = "no-store"
+    return HistoryDeleteResponse(deleted_requests=deleted_count)
