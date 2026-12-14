@@ -37,6 +37,9 @@ COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
+COPY alembic.ini ./
+COPY alembic/ alembic/
+
 COPY research/data/qa_pilot/source_paragraphs.jsonl \
      research/data/qa_pilot/source_paragraphs_research08_5b.jsonl \
      research/data/qa_pilot/source_paragraphs_depth1_batch01_v1.jsonl \

@@ -1,5 +1,6 @@
 """Load and validate prepared source paragraphs."""
 
+import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Self
@@ -61,6 +62,15 @@ class SourceParagraph(BaseModel):
             raise ValueError("Source spans do not match paragraph length")
 
         return self
+
+
+def verify_sha256(path: Path, expected: str) -> None:
+    """Verify a file against its trusted SHA-256 digest."""
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+
+    if actual != expected:
+        raise ValueError(f"SHA-256 mismatch for {path}: {actual}")
 
 
 def load_corpus(

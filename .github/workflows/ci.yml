@@ -14,6 +14,24 @@ jobs:
     name: Quality checks
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: sra_test
+          POSTGRES_USER: sra
+          POSTGRES_PASSWORD: sra_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U sra -d sra_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SRA_TEST_DATABASE_URL: "postgresql+psycopg://sra:sra_ci_password@127.0.0.1:5432/sra_test"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +55,19 @@ jobs:
         run: uv run --locked ruff check --output-format=github .
 
       - name: Type checking
-        run: uv run --locked mypy src research/spikes tests
+        run: uv run --locked mypy src research/spikes tests alembic
+
+      - name: Prepare PostgreSQL
+        env:
+          SRA_DATABASE_URL: ${{ env.SRA_TEST_DATABASE_URL }}
+        run: |
+          uv run --locked alembic upgrade head
+          uv run --locked python -m sra.db.import_corpus
 
       - name: Run tests
         run: uv run --locked python -m pytest -q
+
+      - name: Check database schema
+        env:
+          SRA_DATABASE_URL: ${{ env.SRA_TEST_DATABASE_URL }}
+        run: uv run --locked alembic check
