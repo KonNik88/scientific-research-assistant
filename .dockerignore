@@ -6,6 +6,15 @@
 !src/
 !src/sra/
 !src/sra/*.py
+!src/sra/db/
+!src/sra/db/*.py
+
+!alembic.ini
+!alembic/
+!alembic/*.py
+!alembic/script.py.mako
+!alembic/versions/
+!alembic/versions/*.py
 
 !research/
 !research/data/

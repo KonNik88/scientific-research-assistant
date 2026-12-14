@@ -1,0 +1,66 @@
+name: sra
+
+x-sra-image: &sra-image
+  image: sra:0.1.0-persistence
+  build:
+    context: .
+    dockerfile: Dockerfile
+
+x-sra-db-environment: &sra-db-environment
+  SRA_DATABASE_URL: "postgresql+psycopg://sra:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/sra"
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: sra
+      POSTGRES_USER: sra
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sra", "-d", "sra"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  init:
+    <<: *sra-image
+    environment:
+      <<: *sra-db-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        alembic upgrade head
+        python -m sra.db.import_corpus
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *sra-image
+    environment:
+      <<: *sra-db-environment
+      SRA_JWT_SECRET: "${SRA_JWT_SECRET:?Set SRA_JWT_SECRET in .env}"
+      SRA_DEVICE: cuda
+    depends_on:
+      db:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${SRA_API_PORT:-8000}:8000"
+    gpus: all
+    volumes:
+      - hf_cache:/home/sra/.cache/huggingface
+
+volumes:
+  postgres_data:
+
+  hf_cache:
+    external: true
+    name: sra-hf-cache
