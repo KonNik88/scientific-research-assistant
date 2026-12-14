@@ -4,16 +4,22 @@
 
 A master's annual research project exploring how to search and answer questions across a scientific paper **and the publications it cites**, while preserving verifiable evidence and its original source.
 
-> **Project status — December 2026:** Research prototypes for arXiv acquisition,
-> citation-neighborhood construction, provenance-preserving TeX extraction and
-> lexical/dense/hybrid retrieval with cross-encoder reranking are implemented.
-> The retrieval runtime is exposed through FastAPI and validated on an NVIDIA GPU
-> both natively and in a hardened Docker container. The current corpus contains
-> 1,403 paragraphs from 22 papers, with 35 exploratory QA candidates from seven
-> papers. Independent relevance labels, task-specific neural fine-tuning,
-> integrated ingestion and grounded answer generation remain pending.
+> **Project status — 14 December 2026:** Citation-neighborhood construction,
+> provenance-preserving TeX extraction, and lexical/dense/hybrid retrieval with
+> cross-encoder reranking have been implemented and evaluated on an exploratory
+> corpus of 1,403 paragraphs from 22 papers, with 35 QA candidates from seven papers.
+> The retrieval runtime is exposed through FastAPI, with PostgreSQL persistence,
+> Alembic migrations, JWT authentication, role-based access control, personal
+> search history and administrative statistics. Docker Compose deployment has
+> been verified on an NVIDIA GPU, including initialization from an empty database
+> and successful authenticated HTTP retrieval. The full local suite passed
+> 669 tests against a newly initialized PostgreSQL instance.
+> Independent relevance labels, task-specific fine-tuning, integrated ingestion
+> and grounded answer generation remain pending.
 
 **Latest research summary:** [Checkpoint 3 — Retrieval experiments](research/reports/ml_checkpoint3_summary_v1.md).
+
+**Run the application:** [Docker Compose quick start](#run-with-docker-compose-and-nvidia-gpu).
 
 ## Overview
 
@@ -68,6 +74,12 @@ inference service queries a prepared corpus; acquisition and index updates
 will be integrated separately. Citation links currently guide corpus
 construction, not retrieval ranking. Equal-weight RRF is retained as an
 experimental comparator rather than part of the selected retrieval pipeline.
+
+The service keeps the frozen corpus and validated document embeddings as its
+retrieval inputs. PostgreSQL stores the versioned corpus, user accounts, search
+requests and ranked results; it does not replace BM25 or the NumPy dense
+index. A successful authenticated retrieval saves its request and results in
+one transaction. Paper and paragraph lookup expose original source provenance.
 
 ## Current Implementation
 
@@ -127,6 +139,22 @@ The experiments use fixed inputs, model revisions and preserved output artifacts
 The neural models are pretrained; no task-specific neural fine-tuning has been
 performed.
 
+### Service and persistence
+
+- FastAPI exposes health, runtime metadata, retrieval, and scientific corpus
+  navigation. One inference pipeline is loaded per worker.
+- SQLAlchemy models versioned corpus snapshots, papers, paragraphs, users,
+  search requests and results. Alembic manages schema changes. The corpus
+  importer verifies an existing snapshot instead of duplicating it.
+- Accounts are created through a local CLI. Passwords are hashed with Argon2id;
+  signed HS256 JWTs (30-minute lifetime) identify active users. Roles (`user` and `admin`) are resolved
+  from PostgreSQL on each protected request.
+- Retrieval in database mode requires authentication and saves owner-scoped
+  history. Users can read and delete only their own history, including admins.
+  The admin role additionally permits access to global aggregate statistics.
+- Docker Compose coordinates PostgreSQL, one-shot migration/corpus initialization,
+  and the GPU API. The database and model cache reside in separate named volumes.
+
 ## Selected Retrieval Results
 
 Expanded corpus: 1,403 paragraphs, 35 questions. Hit@k is the number of questions
@@ -178,27 +206,37 @@ and links to detailed reproduction commands.
 - The HTTP API retrieves and reranks evidence from the frozen corpus; it does
   not generate answers or abstain on out-of-domain questions. Reranker scores
   are not calibrated probabilities of evidence sufficiency.
+- Deployment is intended for local development and demonstration. TLS, public
+  account registration, refresh tokens, rate limiting and production secret
+  management are outside the current scope. The Compose stack is not the
+  previously audited read-only/offline standalone container.
 
 ## Engineering and Reproducibility
 
 ### Tooling and repository organization
 
 Python 3.12, uv, pylatexenc, rank-bm25, Snowball stemming, NumPy,
-Sentence Transformers, PyTorch, Pydantic, Ruff, strict mypy, pytest,
-pre-commit and GitHub Actions.
+Sentence Transformers, PyTorch, Pydantic, FastAPI, SQLAlchemy, PostgreSQL 16,
+psycopg, Alembic, pwdlib/Argon2id, PyJWT, Ruff, strict mypy, pytest,
+pre-commit, Docker Compose and GitHub Actions.
 
 ```text
 scientific-research-assistant/
-├── .github/workflows/       # CI
+├── .github/workflows/       # CI, including PostgreSQL integration tests
+├── alembic/                 # versioned database migrations
+├── alembic.ini
 ├── research/
 │   ├── spikes/              # acquisition, extraction, QA and retrieval experiments
 │   ├── prompts/             # QA-generation prompts
 │   ├── reports/             # research reports and reproduction instructions
 │   └── data/                # selected versioned source/QA/retrieval artifacts
-├── src/sra/                 # retrieval runtime and FastAPI service
-├── tests/                   # offline regression tests
+├── src/sra/                 # retrieval runtime, FastAPI, authentication
+│   └── db/                  # persistence, corpus importer and user creation CLI
+├── tests/                   # regression and PostgreSQL integration tests
 ├── Dockerfile
 ├── .dockerignore
+├── compose.yaml
+├── .env.example
 ├── pyproject.toml
 ├── uv.lock
 └── README.md
@@ -206,108 +244,328 @@ scientific-research-assistant/
 
 Original arXiv archives under `research/data/arxiv/` and model weights are not
 versioned. The repository retains selected source and QA JSONL, retrieval
-outputs and four document/query embedding NPZ artifacts.
+outputs and four document/query embedding NPZ artifacts. The frozen corpus files
+have explicit line-ending rules in `.gitattributes` to preserve their
+byte-level hashes on checkout.
 
-### Set up and run checks
+### Run with Docker Compose and NVIDIA GPU
 
-From the repository root, with uv installed:
+This is the recommended local deployment with persistence. Requirements:
+
+- Docker Engine with Compose and working NVIDIA GPU access (Docker Desktop
+  with WSL2 on the tested Windows workstation);
+- the checked-out repository and tracked frozen corpus/embedding artifacts;
+- network access on the first image build and when uncached model weights
+  need to be downloaded;
+- sufficient storage for CUDA-enabled PyTorch and the model cache.
+
+From the repository root, prepare a local `.env` using the
+[configuration template](.env.example). Use a random hexadecimal PostgreSQL
+password (the URL is assembled by Compose) and a separate random JWT signing
+secret of at least 32 bytes. For example, with Python 3 installed:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+from secrets import token_hex
+
+with Path(".env").open("x", encoding="utf-8", newline="\n") as file:
+    file.write(
+        f"POSTGRES_PASSWORD={token_hex(24)}\n"
+        f"SRA_JWT_SECRET={token_hex(32)}\n"
+        "SRA_API_PORT=8000\n"
+    )
+PY
+```
+
+The exclusive creation mode prevents accidental replacement of an existing
+configuration. Keep the generated values stable for the same database volume
+and across API restarts. Do not commit or share `.env`. If the shell contains
+conflicting `POSTGRES_PASSWORD`, `SRA_JWT_SECRET` or `SRA_API_PORT` values,
+unset them before using the file. The template contains no real secrets.
+
+Create or reuse the external Hugging Face cache volume and launch the stack:
+
+```bash
+docker volume create sra-hf-cache
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps -a
+docker compose logs init
+docker compose logs -f api
+```
+
+After startup, stop following the logs with Ctrl+C. The expected state is
+`db` healthy, `init` exited with code 0, and `api` healthy.
+
+```mermaid
+flowchart TD
+    DB["db: PostgreSQL 16"] -->|healthy| INIT["init: Alembic and corpus import"]
+    INIT -->|exit code 0| API["api: FastAPI and CUDA retrieval"]
+    DB <--> API
+    DB --- VOL["postgres_data: persistent database"]
+    API --- HF["sra-hf-cache: external model cache"]
+```
+
+- The `init` and `api` services share the same application image.
+- Database migrations and the frozen corpus import must succeed before API
+  startup. Initialization is safe to repeat for the same corpus.
+- PostgreSQL is only reachable through the Compose network; its port is not
+  published on the host. The API is bound to `127.0.0.1:8000` by default.
+- The image runs as the non-root user `sra`, includes migrations and frozen
+  inputs, and installs dependencies from `uv.lock`. Model weights are
+  downloaded or read from the external cache at startup.
+- No accounts are created automatically. Create them using the CLI below.
+
+Use `http://127.0.0.1:8000/docs` for interactive API documentation (adjust
+the port if `SRA_API_PORT` differs). Wait until the service reports healthy
+before sending retrieval requests.
+
+To inspect the database and confirm the schema matches the ORM:
+
+```bash
+docker compose exec db psql -U sra -d sra -c "SELECT version_num FROM alembic_version;"
+docker compose exec -T api alembic check
+```
+
+To stop the stack while keeping its data, and later start it again:
+
+```bash
+docker compose down
+docker compose up -d --no-build
+```
+
+Do not use `docker compose down -v` unless you deliberately intend to delete
+the Compose-managed PostgreSQL data. The external model cache is independent
+of the Compose stack. The separate native-development database, if present,
+is not used by this stack.
+
+### Create accounts and use the API
+
+Create a regular user and, if needed, an administrator once the API is running:
+
+```bash
+docker compose exec api python -m sra.db.create_user researcher
+docker compose exec api python -m sra.db.create_user administrator --role admin
+```
+
+On Windows Git Bash, prefix either interactive command with `winpty` if
+secure password input or TTY allocation does not work. Usernames must contain
+3–64 lowercase ASCII letters, digits or underscores and start with a letter.
+Passwords must contain 15–128 characters and are entered interactively.
+
+The following routes are available in database mode:
+
+| Method and path | Access | Purpose |
+|---|---|---|
+| `GET /health` | Public | Service readiness |
+| `GET /info` | Public | Runtime, corpus and model metadata |
+| `GET /papers` | Public | Paginated paper list |
+| `GET /papers/{paper_id}` | Public | Paper metadata and paragraph references |
+| `GET /paragraphs/{source_id}` | Public | Original paragraph and provenance |
+| `POST /auth/login` | Credentials | Issue a Bearer access token |
+| `GET /auth/me` | Authenticated | Current user identity and role |
+| `POST /retrieve` | Authenticated | Rank and persist evidence |
+| `GET /history` | Authenticated | Paginated own search history |
+| `GET /history/{request_id}` | Owner | Stored request and ranked results |
+| `DELETE /history` | Authenticated | Delete all own search history |
+| `GET /stats` | Admin | Aggregate persisted service statistics |
+
+List endpoints support `limit` (1–100, default 50) and `offset`
+(0–1,000,000, default 0). Retrieval accepts a nonblank question of up to
+4,096 characters, a separate dense-encoder token budget of 512, and
+`top_k` between 1 and 10 (default 10). Invalid queries return HTTP 422.
+Results include ranks, cross-encoder scores and original source provenance.
+A saved retrieval returns its request identifier in `X-SRA-Request-ID`.
+
+To authenticate, open Swagger UI at `/docs` and execute `POST /auth/login`
+with the username and password of the account you created. Copy the returned
+`access_token` into the Bearer **Authorize** dialog, or read it into a local
+Bash variable without displaying it:
+
+```bash
+BASE_URL="http://127.0.0.1:8000"
+IFS= read -r -s -p "Access token: " SRA_TOKEN
+printf '\n'
+
+curl -fsS "$BASE_URL/health"
+curl -fsS "$BASE_URL/info"
+curl -fsS "$BASE_URL/papers?limit=5"
+curl -fsS "$BASE_URL/auth/me" \
+  -H "Authorization: Bearer $SRA_TOKEN"
+curl -fsS "$BASE_URL/retrieve" \
+  -H "Authorization: Bearer $SRA_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"Why is scaled dot-product attention used?","top_k":5}'
+curl -fsS "$BASE_URL/history" \
+  -H "Authorization: Bearer $SRA_TOKEN"
+```
+
+Using an administrator's token:
+
+```bash
+curl -fsS "$BASE_URL/stats" \
+  -H "Authorization: Bearer $SRA_TOKEN"
+```
+
+The stats response contains `registered_users`, `saved_requests`,
+`saved_results` and `mean_inference_ms`. These are aggregates over the
+currently stored data (including any legacy requests without an owner), not
+lifetime monitoring counters or HTTP latency benchmarks. When there are no saved requests in the database, the mean inference time
+is null.
+
+An absent, expired or invalid token gives HTTP 401 for protected endpoints
+when authentication is configured. A regular user receives HTTP 403 from
+`/stats`. Even administrators cannot read another user's history;
+a foreign or missing request returns HTTP 404. Deleting history affects only
+the authenticated user's requests and their corresponding ranked results.
+
+To delete your own history deliberately:
+
+```bash
+curl -fsS -X DELETE "$BASE_URL/history" \
+  -H "Authorization: Bearer $SRA_TOKEN"
+unset SRA_TOKEN
+```
+
+**Warning:** this removes all search history for the account, not merely the
+last query. The service does not expose an HTTP endpoint for account creation
+or role assignment. Do not expose this local deployment directly to an
+untrusted network.
+
+### Configuration and native development
+
+| Setting | Purpose |
+|---|---|
+| `POSTGRES_PASSWORD` | Compose database password; use random hexadecimal text |
+| `SRA_API_PORT` | Published loopback HTTP port (Compose default 8000) |
+| `SRA_DATABASE_URL` | SQLAlchemy PostgreSQL URL using `postgresql+psycopg`; assembled by Compose |
+| `SRA_JWT_SECRET` | JWT signing secret; at least 32 UTF-8 bytes |
+| `SRA_DEVICE` | Retrieval device (default `cuda`) |
+| `SRA_DATA_DIR` | Frozen artifact directory (native default `research/data`) |
+| `HF_HOME` | Hugging Face model cache directory |
+| `HF_HUB_OFFLINE` | Optional offline Hub mode when all required weights are cached |
+| `SRA_TEST_DATABASE_URL` | Connection URL for PostgreSQL integration tests |
+
+The local `.env` is used for Compose interpolation; native commands read
+the process environment. A native PostgreSQL URL typically has the form
+`postgresql+psycopg://sra:<password>@127.0.0.1:15433/sra`.
+URL-encode special characters in credentials if necessary.
+
+For native development, install uv and sync the locked environment:
 
 ```bash
 uv sync --locked --dev
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked mypy src research/spikes tests
-uv run --locked python -m pytest -q
 ```
 
-The current lock pins CUDA-enabled PyTorch (cu134). The recorded local inference
-experiments use Windows and an NVIDIA RTX 2070 SUPER. Platform compatibility and
-CPU deployment requirements should be checked separately before deployment.
-The regression suite is intended to run without downloading model weights or
-performing real GPU inference. The local checks on the updated dependency lock passed on 5 December 2026:
-468 tests, Ruff lint/format and strict mypy.
-
-### Run the retrieval API
-
-The service loads one retrieval pipeline at startup, using a frozen 22-paper
-corpus and pinned BGE model revisions. It exposes `GET /health`,
-`GET /info`, `POST /retrieve`, and interactive documentation at `/docs`.
-Retrieval accepts a nonblank question (up to 4,096 characters, with a separate
-512-token dense-model limit) and `top_k` between 1 and 10 (default 10).
-Results include scores, ranks and original source provenance. One worker avoids
-duplicating the models in GPU memory.
-
-From the repository root, run natively on a compatible CUDA GPU:
+To use PostgreSQL natively, provision a database separately, set and export
+`SRA_DATABASE_URL` and a stable `SRA_JWT_SECRET`, then run:
 
 ```bash
-SRA_DEVICE=cuda SRA_DATA_DIR=research/data \
-  uv run --locked uvicorn sra.api:app \
+uv run --locked alembic upgrade head
+uv run --locked python -m sra.db.import_corpus
+uv run --locked python -m sra.db.create_user researcher
+uv run --locked uvicorn sra.api:app \
   --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-The first startup may need to download model weights. Set `HF_HUB_OFFLINE=1`
-on subsequent runs once the required revisions are cached.
-
-With the service running:
-
-```bash
-curl -fsS http://127.0.0.1:8000/health
-curl -fsS http://127.0.0.1:8000/info
-curl -fsS -H 'Content-Type: application/json' \
-  -d '{"question":"Why is scaled dot-product attention used?","top_k":5}' \
-  http://127.0.0.1:8000/retrieve
-```
-
-The local retrieval API does not provide authentication, TLS or generated
-answers. Do not expose it directly to an untrusted network.
-
-### Run with Docker and NVIDIA GPU
-
-The image uses Python 3.12 slim Bookworm, locked CUDA-enabled dependencies,
-a non-root user, one Uvicorn worker and an HTTP healthcheck. It includes the
-four frozen paragraph JSONL files and the required document embeddings, but not
-the neural model weights. The build context is restricted by `.dockerignore`.
-
-Build from the repository root with a compatible Docker/WSL2/NVIDIA setup:
+A compatible CUDA GPU is needed for the default runtime. A standalone
+retrieval-only mode remains available for development and experiments when
+`SRA_DATABASE_URL` is deliberately unset:
 
 ```bash
-docker build -t sra:0.1.0-hardened .
-docker volume create sra-hf-cache
+(
+  unset SRA_DATABASE_URL SRA_JWT_SECRET
+  SRA_DEVICE=cuda SRA_DATA_DIR=research/data \
+    uv run --locked uvicorn sra.api:app \
+      --host 127.0.0.1 --port 8000 --workers 1
+)
 ```
 
-Populate the model cache on the first run (network access required).
-On Windows Git Bash, run `export MSYS_NO_PATHCONV=1` before the Docker
-commands with Linux mount paths below to prevent automatic path conversion.
+In standalone mode, `/retrieve` does not require a token and does not persist
+history. Database-dependent routes are unavailable. This is not the recommended
+deployment for a multi-user application. Do not run a native API on the same
+port as the Compose API.
+
+### Set up and run checks
+
+From the repository root:
 
 ```bash
-docker run -d --name sra-api --gpus all \
-  -p 127.0.0.1:8000:8000 \
-  --mount type=volume,source=sra-hf-cache,target=/home/sra/.cache/huggingface \
-  sra:0.1.0-hardened
-docker logs -f sra-api
+uv sync --locked --dev
+uv lock --check
+uv run --locked ruff format --check .
+uv run --locked ruff check .
+uv run --locked mypy src research/spikes tests alembic
+uv run --locked python -m pytest -q
 ```
 
-Wait for application startup and a healthy status (`docker ps`).
-Exit the log follower with Ctrl+C, then stop the first container before
-starting the hardened configuration, which uses the same host port.
+The current lock pins CUDA-enabled PyTorch (cu134). The regression suite is
+intended to run without downloading model weights or performing real GPU
+inference. If `SRA_TEST_DATABASE_URL` is not configured, the PostgreSQL
+integration tests are skipped.
+
+For the full suite, create a dedicated disposable PostgreSQL instance, apply
+the migrations, and import the frozen corpus before running pytest. Do not
+point integration tests at a database containing valuable user data.
+
+For example, after the test-only container has started:
 
 ```bash
-docker stop sra-api
-docker run -d --pull=never --name sra-api-hardened --gpus all \
-  --cap-drop ALL --security-opt no-new-privileges=true \
-  --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m \
-  -p 127.0.0.1:8000:8000 \
-  -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 \
-  --mount type=volume,source=sra-hf-cache,target=/home/sra/.cache/huggingface,readonly \
-  sra:0.1.0-hardened
+docker run -d --rm --name sra-postgres-ci \
+  -e POSTGRES_DB=sra_test \
+  -e POSTGRES_USER=sra \
+  -e POSTGRES_PASSWORD=sra_ci_password \
+  -p 127.0.0.1:15435:5432 postgres:16
 ```
 
-Use the same HTTP checks as for the native service. To stop and restart the
-hardened container, use `docker stop sra-api-hardened` and
-`docker start sra-api-hardened`. Offline mode is a Hugging Face Hub setting,
-not network isolation. The API port is bound to localhost on the host.
+Wait until `docker exec sra-postgres-ci pg_isready -h 127.0.0.1 -U sra -d sra_test`
+reports accepting connections, then:
+
+```bash
+(
+  unset SRA_DATABASE_URL
+  export SRA_TEST_DATABASE_URL="postgresql+psycopg://sra:sra_ci_password@127.0.0.1:15435/sra_test"
+
+  SRA_DATABASE_URL="$SRA_TEST_DATABASE_URL" \
+    uv run --locked alembic upgrade head &&
+  SRA_DATABASE_URL="$SRA_TEST_DATABASE_URL" \
+    uv run --locked python -m sra.db.import_corpus &&
+  uv run --locked python -m pytest -q &&
+  SRA_DATABASE_URL="$SRA_TEST_DATABASE_URL" \
+    uv run --locked alembic check
+)
+docker stop sra-postgres-ci
+```
+
+The password above is a disposable test credential only. The GitHub Actions
+[CI workflow](.github/workflows/ci.yml) configures a PostgreSQL 16 service with a
+healthcheck and the analogous preparation and test sequence on Ubuntu. On
+14 December 2026 the full local sequence passed 669 tests with no skips on a
+clean PostgreSQL database, together with Ruff, strict mypy and Alembic check.
+The updated workflow itself still requires confirmation on the GitHub
+pull-request runner.
+
+### Deployment validation
+
+The Compose stack was validated on Windows / NVIDIA RTX 2070 SUPER:
+
+- initial database setup applied all migrations through `c737fecbf757`;
+- the importer verified 22 papers and 1,403 paragraphs with the frozen corpus ID;
+- the GPU API started and served authenticated retrieval;
+- administrator creation, authentication, real retrieval, stored history and
+  stats worked through HTTP (including a null mean for empty history);
+- the database and model cache are configured as separate named volumes.
+  A normal stack shutdown preserves these volumes.
+
+The validation used the frozen BGE models, unchanged document embeddings and a
+separate persistent database volume. It is an engineering smoke test, not a
+new model-quality or controlled latency benchmark.
 
 ### Local HTTP regression and image security
+
+The following results apply to the earlier standalone retrieval deployment,
+not to the new PostgreSQL/Compose stack or a fresh security scan of its image.
 
 Measured on Windows 10 / RTX 2070 SUPER with Docker Desktop (WSL2),
 3–6 December 2026. Five fixed questions (including one out-of-domain
@@ -380,6 +638,10 @@ contain input hashes, model revisions, commands and output diagnostics.
 | Paragraph corpus and QA pilot | 22 papers / 1,403 paragraphs; 35 QA candidates; independent labels pending |
 | BM25, dense, RRF and cross-encoder experiments | Exploratory evaluation completed |
 | Runtime retrieval and FastAPI | Implemented and validated locally on CUDA, including Docker |
+| PostgreSQL, migrations, history, authentication and RBAC | Implemented and tested |
+| Docker Compose and persistent deployment | Implemented; clean initialization and HTTP smoke test verified |
+| CI with PostgreSQL integration tests | Local sequence verified; GitHub runner confirmation pending |
+| Alternative embedding/reranker comparison | Planned controlled research experiment |
 | Independent benchmark and structure-aware retrieval | Planned research |
 | Integrated ingestion and citation-aware ranking | Planned |
 | Metric learning | Planned after suitable training and evaluation data |
@@ -388,7 +650,9 @@ contain input hashes, model revisions, commands and output diagnostics.
 The implemented runtime uses BM25, dense query encoding with validated document
 embeddings, hybrid candidate union + CE, and FastAPI. It accepts new questions
 and returns ranked evidence with provenance without using QA labels or cached
-question rankings. Ingestion and corpus updates remain separate integration tasks.
+question rankings. The persistence-enabled deployment records owned searches
+and administrative aggregate statistics; it still does not generate answers.
+Ingestion and corpus updates remain separate integration tasks.
 
 ## Project Scope and Non-goals
 
