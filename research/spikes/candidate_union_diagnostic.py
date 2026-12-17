@@ -41,6 +41,9 @@ EXPECTED_HASHES = {
     "dense_corpus22_large_v1.jsonl": (
         "26a59096edb070c6fcffa233f753c4799ac4d61e2e51dca3942746b77a41f13d"
     ),
+    "dense_corpus22_qwen_v1.jsonl": (
+        "9d55ea0e6234e0cb713d9374ef6f907dfb01c0baf81ecdffbcc6525f2bd5c7f2"
+    ),
 }
 METHODS = {
     "bm25": ("bm25",),
@@ -100,6 +103,11 @@ def main() -> None:
         default="dense_large_v1.jsonl",
     )
     parser.add_argument(
+        "--qwen-file",
+        choices=("dense_corpus22_qwen_v1.jsonl",),
+        help="Optional pinned Qwen dense rankings",
+    )
+    parser.add_argument(
         "--include-top20",
         action="store_true",
         help="Additionally evaluate candidate pools at depth 20.",
@@ -110,7 +118,23 @@ def main() -> None:
     source_files = args.source_files if args.source_files is not None else SOURCE_FILES
     k_values = (*K_VALUES, 20) if args.include_top20 else K_VALUES
 
-    for filename in (args.bm25_file, args.small_file, args.large_file):
+    dense_files = {
+        "small": args.small_file,
+        "large": args.large_file,
+    }
+
+    methods = METHODS.copy()
+
+    if args.qwen_file is not None:
+        dense_files["qwen"] = args.qwen_file
+        methods.update(
+            {
+                "qwen": ("qwen",),
+                "bm25_qwen": ("bm25", "qwen"),
+            }
+        )
+
+    for filename in (args.bm25_file, *dense_files.values()):
         expected = EXPECTED_HASHES.get(filename)
         if expected is None:
             raise ValueError(f"No pinned SHA-256 for input: {filename}")
@@ -139,20 +163,23 @@ def main() -> None:
     source_positions = {source_id: pos for pos, source_id in enumerate(source_ids)}
 
     bm25_saved = rows_by_qa(RETRIEVAL_DIR / args.bm25_file, qa_id_set)
-    small_saved = rows_by_qa(RETRIEVAL_DIR / args.small_file, qa_id_set)
-    large_saved = rows_by_qa(RETRIEVAL_DIR / args.large_file, qa_id_set)
+
+    dense_saved = {
+        name: rows_by_qa(RETRIEVAL_DIR / filename, qa_id_set)
+        for name, filename in dense_files.items()
+    }
 
     corpus = [preprocess(row["raw_latex"], "stop_stem") for row in sources]
     bm25 = BM25Okapi(corpus, k1=1.5, b=0.75, epsilon=0.25)
 
     coverage: dict[tuple[str, int], int] = {
-        (method, k): 0 for method in METHODS for k in k_values
+        (method, k): 0 for method in methods for k in k_values
     }
     sizes: dict[tuple[str, int], list[int]] = {
-        (method, k): [] for method in METHODS for k in k_values
+        (method, k): [] for method in methods for k in k_values
     }
     rescued: dict[tuple[str, int], list[str]] = {
-        (method, k): [] for method in METHODS for k in k_values
+        (method, k): [] for method in methods for k in k_values
     }
     export_rows = []
 
@@ -182,7 +209,7 @@ def main() -> None:
             raise ValueError(f"BM25 baseline mismatch: {qa_id}")
 
         orders = {"bm25": bm25_order}
-        for name, saved in (("small", small_saved), ("large", large_saved)):
+        for name, saved in dense_saved.items():
             row = saved[qa_id]
             order = row["ranked_source_ids"]
             if (
@@ -197,7 +224,7 @@ def main() -> None:
             orders[name] = order
 
         candidates_by_k: dict[str, dict[str, list[str]]] = {}
-        for method, members in METHODS.items():
+        for method, members in methods.items():
             candidates_by_k[method] = {}
             for k in k_values:
                 candidate_ids = ordered_union(orders, members, k)
@@ -224,14 +251,15 @@ def main() -> None:
 
     print(
         f"Verified: {len(sources)} paragraphs, "
-        f"{len(questions)} QA, three frozen retrieval baselines"
+        f"{len(questions)} QA, "
+        f"{len(dense_saved) + 1} frozen retrieval baselines"
     )
-    print("Candidate identity: exact source_id; union order: BM25, small, large")
+    print("Candidate identity: exact source_id; BM25-first union order")
     print("Coverage: one known evidence per QA, not exhaustive relevance gold.\n")
     for k in k_values:
         print(f"=== TOP-{k} CANDIDATE UNION ===")
         print("method                hits/35   avg candidates   min-max   rescues")
-        for method in METHODS:
+        for method in methods:
             c = coverage[(method, k)]
             n = sizes[(method, k)]
             gain = rescued[(method, k)]
@@ -239,8 +267,9 @@ def main() -> None:
                 f"{method:21s} {c:2d}/35       {mean(n):5.2f}        "
                 f"{min(n):2d}-{max(n):2d}       {len(gain)}"
             )
-        for method in ("bm25_small", "bm25_large", "bm25_small_large"):
-            print(f"Rescued by {method}: {sorted(rescued[(method, k)])}")
+        for method, members in methods.items():
+            if len(members) > 1 and members[0] == "bm25":
+                print(f"Rescued by {method}: {sorted(rescued[(method, k)])}")
         print()
 
     if (
