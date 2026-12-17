@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from research.spikes import cross_encoder_rerank_diagnostic as diagnostic
 from research.spikes.bm25_baseline import load_jsonl
 
@@ -15,10 +17,23 @@ def test_rank_or_none() -> None:
     assert diagnostic.rank_or_none(["a", "b"], "c") is None
 
 
-def test_expanded_saved_rankings_match_candidate_pools_and_scores() -> None:
+@pytest.mark.parametrize("is_comparison", [False, True])
+def test_saved_rankings_match_candidate_pools_and_scores(
+    is_comparison: bool,
+) -> None:
     root = diagnostic.RETRIEVAL_DIR
-    candidates = load_jsonl(root / "candidate_union_corpus22_v1.jsonl")
-    results = load_jsonl(root / "cross_encoder_corpus22_v1.jsonl")
+
+    if is_comparison:
+        candidate_file = diagnostic.MODEL_COMPARISON_CANDIDATE_FILE
+        result_file = "cross_encoder_corpus22_bge_comparison_v1.jsonl"
+        arms = diagnostic.MODEL_COMPARISON_ARMS
+    else:
+        candidate_file = "candidate_union_corpus22_v1.jsonl"
+        result_file = "cross_encoder_corpus22_v1.jsonl"
+        arms = diagnostic.EXPANDED_ARMS
+
+    candidates = load_jsonl(root / candidate_file)
+    results = load_jsonl(root / result_file)
     candidates_by_qa = {row["qa_id"]: row for row in candidates}
     results_by_qa = {row["qa_id"]: row for row in results}
 
@@ -36,9 +51,14 @@ def test_expanded_saved_rankings_match_candidate_pools_and_scores() -> None:
         scores = {item["source_id"]: item["score"] for item in row["candidate_scores"]}
         assert len(scores) == len(row["candidate_scores"])
         assert all(math.isfinite(score) for score in scores.values())
-        assert set(scores) == set(pools["bm25_small"]["20"]) | set(
-            pools["bm25_large"]["20"]
-        )
+        expected_scored_ids = {
+            source_id
+            for method, depth, rerank in arms.values()
+            if rerank
+            for source_id in pools[method][str(depth)]
+        }
+
+        assert set(scores) == expected_scored_ids
         total_pairs += len(scores)
 
         truncated = row["truncated_source_ids"]
@@ -47,8 +67,8 @@ def test_expanded_saved_rankings_match_candidate_pools_and_scores() -> None:
         assert evidence not in truncated
         total_truncated += len(truncated)
 
-        assert set(row["arms"]) == set(diagnostic.EXPANDED_ARMS)
-        for name, (method, depth, rerank) in diagnostic.EXPANDED_ARMS.items():
+        assert set(row["arms"]) == set(arms)
+        for name, (method, depth, rerank) in arms.items():
             ids = pools[method][str(depth)]
             assert len(ids) == len(set(ids))
             expected = (
@@ -60,12 +80,18 @@ def test_expanded_saved_rankings_match_candidate_pools_and_scores() -> None:
                 expected.index(evidence) + 1 if evidence in expected else None
             )
 
-        for method in ("bm25", "bm25_small", "bm25_large"):
-            narrow = row["arms"][f"{method}_10_reranked"]["ranked_source_ids"]
-            wide = row["arms"][f"{method}_20_reranked"]["ranked_source_ids"]
-            narrow_set = set(narrow)
-            assert narrow_set <= set(wide)
-            assert [sid for sid in wide if sid in narrow_set] == narrow
+        if is_comparison:
+            assert row["candidate_file"] == candidate_file
+            assert (
+                row["candidate_sha256"] == diagnostic.CANDIDATE_HASHES[candidate_file]
+            )
+        else:
+            for method in ("bm25", "bm25_small", "bm25_large"):
+                narrow = row["arms"][f"{method}_10_reranked"]["ranked_source_ids"]
+                wide = row["arms"][f"{method}_20_reranked"]["ranked_source_ids"]
+                narrow_set = set(narrow)
+                assert narrow_set <= set(wide)
+                assert [sid for sid in wide if sid in narrow_set] == narrow
 
-    assert total_pairs == 1275
-    assert total_truncated == 12
+    assert total_pairs == (646 if is_comparison else 1275)
+    assert total_truncated == (5 if is_comparison else 12)

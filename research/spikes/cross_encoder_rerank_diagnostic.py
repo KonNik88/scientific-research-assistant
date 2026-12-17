@@ -27,11 +27,15 @@ from sra.reranking import MAX_LENGTH, MODEL_NAME, predict_scores
 
 RETRIEVAL_DIR = Path("research/data/retrieval")
 CANDIDATE_FILE = RETRIEVAL_DIR / "candidate_union_v1.jsonl"
+MODEL_COMPARISON_CANDIDATE_FILE = "candidate_union_corpus22_qwen_v1.jsonl"
 CANDIDATE_SHA256 = "594163aca2fb69db690f4265de784b22d4dc73d4b2151c166711c37209646a4f"
 CANDIDATE_HASHES = {
     CANDIDATE_FILE.name: CANDIDATE_SHA256,
     "candidate_union_corpus22_v1.jsonl": (
         "ba83aa54d9a38c329c09075b44f86ac8dcc0fe4388e7fe70b8756e83972f2297"
+    ),
+    MODEL_COMPARISON_CANDIDATE_FILE: (
+        "7bad2524c34350995c7ede87ca9de976eb8e277f2377468dad1cff4d1c6f52a6"
     ),
 }
 CANDIDATE_K = 10  # Depth for EACH first-stage retriever
@@ -50,6 +54,12 @@ EXPANDED_ARMS = {
         ("bm25_small", "reranked", True),
         ("bm25_large", "reranked", True),
     )
+}
+MODEL_COMPARISON_ARMS = {
+    "bm25_10_original": ("bm25", 10, False),
+    "bm25_10_reranked": ("bm25", 10, True),
+    "bm25_large_10_reranked": ("bm25_large", 10, True),
+    "bm25_qwen_10_reranked": ("bm25_qwen", 10, True),
 }
 
 
@@ -113,10 +123,21 @@ def main() -> None:
         raise ValueError(f"Candidate Union SHA-256 mismatch: {actual}")
 
     source_files = args.source_files if args.source_files is not None else SOURCE_FILES
-    arms = EXPANDED_ARMS if args.expanded else ARMS
+
+    is_model_comparison = args.candidate_file == MODEL_COMPARISON_CANDIDATE_FILE
+
+    if is_model_comparison:
+        if args.expanded:
+            parser.error("Model comparison uses candidate depth 10 only")
+
+        arms = MODEL_COMPARISON_ARMS
+    else:
+        arms = EXPANDED_ARMS if args.expanded else ARMS
+
+        if args.expanded and args.candidate_file == CANDIDATE_FILE.name:
+            parser.error("Expanded experiment requires a candidate file with depth 20")
+
     expected_count = 482 if args.candidate_file == CANDIDATE_FILE.name else 1403
-    if args.expanded and args.candidate_file == CANDIDATE_FILE.name:
-        parser.error("Expanded experiment requires a candidate file with depth 20")
 
     sources = [
         source
@@ -210,8 +231,15 @@ def main() -> None:
                 truncated_count += 1
                 truncated_qa_ids.add(qa_id)
                 truncated_ids.append(source_id)
+        if args.device == "cuda":
+            torch.cuda.synchronize()
+
         start = perf_counter()
         scores = predict_scores(model, pairs)
+
+        if args.device == "cuda":
+            torch.cuda.synchronize()
+
         elapsed += perf_counter() - start
 
         score_by_id = dict(zip(pool_ids, scores, strict=True))
@@ -242,6 +270,12 @@ def main() -> None:
             row["truncated_source_ids"] = truncated_ids
         else:
             row["candidate_depth_per_retriever"] = CANDIDATE_K
+
+        if is_model_comparison:
+            row["truncated_source_ids"] = truncated_ids
+            row["candidate_file"] = candidate_file.name
+            row["candidate_sha256"] = actual
+
         rows.append(row)
 
     print(f"Verified: {len(sources)} sources, {len(questions)} QA")
