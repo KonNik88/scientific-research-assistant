@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -22,18 +23,33 @@ from research.spikes.bm25_baseline import (
 from sra.dense import BATCH_SIZE, EMBEDDING_DIM, MAX_LENGTH, MODEL_NAME, MODEL_REVISION
 from sra.dense import QUERY_PREFIX as QUERY_PREFIX
 
+QWEN_QUERY_PREFIX = (
+    "Instruct: Given a web search query, "
+    "retrieve relevant passages that answer the query\n"
+    "Query:"
+)
+
 MODEL_SPECS = {
     "small": (
         "BAAI/bge-small-en-v1.5",
         "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
         384,
         16,
+        QUERY_PREFIX,
     ),
     "large": (
         MODEL_NAME,
         MODEL_REVISION,
         EMBEDDING_DIM,
         BATCH_SIZE,
+        QUERY_PREFIX,
+    ),
+    "qwen": (
+        "Qwen/Qwen3-Embedding-0.6B",
+        "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+        1024,
+        4,
+        QWEN_QUERY_PREFIX,
     ),
 }
 MAX_TOKENS = MAX_LENGTH
@@ -78,7 +94,8 @@ def main() -> None:
         help="Source JSONL filename; repeat to select multiple files.",
     )
     args = parser.parse_args()
-    model_name, revision, dimension, batch_size = MODEL_SPECS[args.model]
+    model_name, revision, dimension, batch_size, query_prefix = MODEL_SPECS[args.model]
+    is_qwen = args.model == "qwen"
 
     output: Path = args.output
     embeddings_output: Path = args.embeddings_output
@@ -117,13 +134,29 @@ def main() -> None:
 
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but not available")
-    model = SentenceTransformer(model_name, revision=revision, device=args.device)
+    if is_qwen:
+        model = SentenceTransformer(
+            model_name,
+            revision=revision,
+            device=args.device,
+            trust_remote_code=False,
+            model_kwargs={"dtype": torch.float32},
+        )
+        if model.prompts.get("query") != query_prefix:
+            raise ValueError("Unexpected Qwen query prompt")
+    else:
+        model = SentenceTransformer(
+            model_name,
+            revision=revision,
+            device=args.device,
+        )
     model.max_seq_length = MAX_TOKENS
     if model.get_embedding_dimension() != dimension:
         raise ValueError("Unexpected embedding dimension")
 
     document_texts = [row["raw_latex"] for row in sources]
-    query_texts = [QUERY_PREFIX + qa["question"] for qa in questions]
+    raw_queries = [qa["question"] for qa in questions]
+    query_texts = [query_prefix + question for question in raw_queries]
     doc_lengths = [
         len(tokens)
         for tokens in model.tokenizer(
@@ -147,6 +180,14 @@ def main() -> None:
     print(f"Device: {args.device}, sources: {len(sources)}, QA: {len(questions)}")
     print(f"Paragraphs truncated to {MAX_TOKENS} tokens: {overlong_ids}")
 
+    print(f"Batch size: {batch_size}, max tokens: {MAX_TOKENS}")
+
+    if args.device == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
+    started = perf_counter()
+
     doc_embeddings = model.encode(
         document_texts,
         batch_size=batch_size,
@@ -156,15 +197,35 @@ def main() -> None:
         show_progress_bar=True,
         prompt="",
     )
+
+    if args.device == "cuda":
+        torch.cuda.synchronize()
+
+    print(f"Document encoding time (s): {perf_counter() - started:.3f}")
+
+    started = perf_counter()
+
     query_embeddings = model.encode(
-        query_texts,
+        raw_queries if is_qwen else query_texts,
         batch_size=batch_size,
         device=args.device,
         normalize_embeddings=True,
         convert_to_numpy=True,
         show_progress_bar=True,
-        prompt="",
+        prompt_name="query" if is_qwen else None,
+        prompt=None if is_qwen else "",
     )
+
+    if args.device == "cuda":
+        torch.cuda.synchronize()
+
+    print(f"Query encoding time (s): {perf_counter() - started:.3f}")
+
+    if args.device == "cuda":
+        print(
+            f"Peak allocated (GiB): {torch.cuda.max_memory_allocated() / 1024**3:.3f}"
+        )
+        print(f"Peak reserved (GiB): {torch.cuda.max_memory_reserved() / 1024**3:.3f}")
     if doc_embeddings.shape != (len(sources), dimension) or query_embeddings.shape != (
         len(questions),
         dimension,
@@ -172,8 +233,22 @@ def main() -> None:
         raise ValueError("Unexpected embedding matrix shapes")
     if not (np.isfinite(doc_embeddings).all() and np.isfinite(query_embeddings).all()):
         raise ValueError("Non-finite embeddings")
+    for embeddings in (doc_embeddings, query_embeddings):
+        if embeddings.dtype != np.float32:
+            raise ValueError("Expected float32 embeddings")
 
+        if not np.allclose(
+            np.linalg.norm(embeddings, axis=1),
+            1.0,
+            atol=1e-5,
+            rtol=0.0,
+        ):
+            raise ValueError("Expected unit-norm embeddings")
+
+    started = perf_counter()
     scores_matrix = query_embeddings @ doc_embeddings.T
+    print(f"Similarity matrix time (s): {perf_counter() - started:.6f}")
+
     if not np.isfinite(scores_matrix).all():
         raise ValueError("Non-finite similarity scores")
 
@@ -230,7 +305,7 @@ def main() -> None:
             query_embeddings=query_embeddings,
             model_name=np.asarray(model_name),
             model_revision=np.asarray(revision),
-            query_prefix=np.asarray(QUERY_PREFIX),
+            query_prefix=np.asarray(query_prefix),
             max_seq_length=np.asarray(MAX_TOKENS),
         )
     print(f"Saved: {output}")
@@ -249,6 +324,8 @@ def main() -> None:
             saved["document_embeddings"].shape != (len(sources), dimension)
             or saved["query_embeddings"].shape != (len(questions), dimension)
             or str(saved["model_revision"]) != revision
+            or str(saved["query_prefix"]) != query_prefix
+            or saved["max_seq_length"].item() != MAX_TOKENS
             or saved["source_ids"].tolist() != source_ids
             or saved["qa_ids"].tolist() != qa_ids
         ):
