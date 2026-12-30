@@ -1,9 +1,14 @@
 import math
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+import torch
+from sentence_transformers import CrossEncoder
 
 from research.spikes import cross_encoder_rerank_diagnostic as diagnostic
 from research.spikes.bm25_baseline import load_jsonl
+from sra.reranking import BATCH_SIZE, MAX_LENGTH
 
 
 def test_rank_by_score_uses_source_id_to_break_ties() -> None:
@@ -17,19 +22,60 @@ def test_rank_or_none() -> None:
     assert diagnostic.rank_or_none(["a", "b"], "c") is None
 
 
-@pytest.mark.parametrize("is_comparison", [False, True])
+def test_qwen_pair_lengths_counts_nonpadding_tokens() -> None:
+    model = Mock()
+    model.preprocess.side_effect = [
+        {"attention_mask": torch.tensor([[0] * 510 + [1] * 90, [1] * 600])},
+        {"attention_mask": torch.tensor([[0] * 422 + [1] * 90, [1] * 512])},
+    ]
+
+    pairs = [("q1", "d1"), ("q2", "d2")]
+
+    assert diagnostic.qwen_pair_lengths(cast(CrossEncoder, model), pairs) == [90, 600]
+
+    assert model.preprocess.call_count == 2
+
+
+def test_qwen_pair_lengths_rejects_invalid_limit() -> None:
+    model = Mock()
+    model.preprocess.side_effect = [
+        {"attention_mask": torch.ones(1, 600, dtype=torch.long)},
+        {"attention_mask": torch.ones(1, 600, dtype=torch.long)},
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="Unexpected Qwen preprocessing lengths",
+    ):
+        diagnostic.qwen_pair_lengths(
+            cast(CrossEncoder, model),
+            [("q", "d")],
+        )
+
+
+@pytest.mark.parametrize(
+    ("result_file", "expected_pairs", "expected_truncated"),
+    [
+        ("cross_encoder_corpus22_v1.jsonl", 1275, 12),
+        ("cross_encoder_corpus22_bge_comparison_v1.jsonl", 646, 5),
+        ("cross_encoder_corpus22_qwen_comparison_v1.jsonl", 646, 6),
+    ],
+)
 def test_saved_rankings_match_candidate_pools_and_scores(
-    is_comparison: bool,
+    result_file: str,
+    expected_pairs: int,
+    expected_truncated: int,
 ) -> None:
     root = diagnostic.RETRIEVAL_DIR
 
+    is_comparison = result_file != "cross_encoder_corpus22_v1.jsonl"
+    is_qwen = result_file == "cross_encoder_corpus22_qwen_comparison_v1.jsonl"
+
     if is_comparison:
         candidate_file = diagnostic.MODEL_COMPARISON_CANDIDATE_FILE
-        result_file = "cross_encoder_corpus22_bge_comparison_v1.jsonl"
         arms = diagnostic.MODEL_COMPARISON_ARMS
     else:
         candidate_file = "candidate_union_corpus22_v1.jsonl"
-        result_file = "cross_encoder_corpus22_v1.jsonl"
         arms = diagnostic.EXPANDED_ARMS
 
     candidates = load_jsonl(root / candidate_file)
@@ -80,6 +126,15 @@ def test_saved_rankings_match_candidate_pools_and_scores(
                 expected.index(evidence) + 1 if evidence in expected else None
             )
 
+        if is_qwen:
+            assert row["model_name"] == diagnostic.QWEN_MODEL_NAME
+            assert row["model_revision"] == diagnostic.QWEN_MODEL_REVISION
+            assert row["query_instruction"] == diagnostic.QWEN_QUERY_PROMPT
+            assert row["max_pair_length"] == MAX_LENGTH
+            assert row["batch_size"] == BATCH_SIZE
+            assert row["parameter_dtype"] == "float32"
+            assert row["score_type"] == "yes_minus_no_logit"
+
         if is_comparison:
             assert row["candidate_file"] == candidate_file
             assert (
@@ -93,5 +148,5 @@ def test_saved_rankings_match_candidate_pools_and_scores(
                 assert narrow_set <= set(wide)
                 assert [sid for sid in wide if sid in narrow_set] == narrow
 
-    assert total_pairs == (646 if is_comparison else 1275)
-    assert total_truncated == (5 if is_comparison else 12)
+    assert total_pairs == expected_pairs
+    assert total_truncated == expected_truncated

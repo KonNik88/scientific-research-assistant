@@ -23,7 +23,13 @@ from research.spikes.bm25_baseline import (
     SOURCE_FILES,
     load_jsonl,
 )
-from sra.reranking import MAX_LENGTH, MODEL_NAME, predict_scores
+from sra.reranking import BATCH_SIZE, MAX_LENGTH, MODEL_NAME, predict_scores
+
+QWEN_MODEL_NAME = "Qwen/Qwen3-Reranker-0.6B"
+QWEN_MODEL_REVISION = "e61197ed45024b0ed8a2d74b80b4d909f1255473"
+QWEN_QUERY_PROMPT = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
 
 RETRIEVAL_DIR = Path("research/data/retrieval")
 CANDIDATE_FILE = RETRIEVAL_DIR / "candidate_union_v1.jsonl"
@@ -94,10 +100,39 @@ def rank_by_score(
     )
 
 
+def qwen_pair_lengths(
+    model: CrossEncoder,
+    pairs: list[tuple[str, str]],
+) -> list[int]:
+    """Measure full formatted Qwen inputs and verify the inference length limit."""
+    full = model.preprocess(
+        pairs,
+        prompt=QWEN_QUERY_PROMPT,
+        processing_kwargs={"text": {"truncation": False}},
+    )
+    limited = model.preprocess(
+        pairs,
+        prompt=QWEN_QUERY_PROMPT,
+    )
+
+    lengths = [int(value) for value in full["attention_mask"].sum(dim=1).tolist()]
+    limited_lengths = [
+        int(value) for value in limited["attention_mask"].sum(dim=1).tolist()
+    ]
+
+    if len(lengths) != len(pairs) or limited_lengths != [
+        min(length, MAX_LENGTH) for length in lengths
+    ]:
+        raise ValueError("Unexpected Qwen preprocessing lengths")
+
+    return lengths
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Optional, must not exist")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--model", choices=("bge", "qwen"), default="bge")
     parser.add_argument(
         "--revision", help="Optional fixed Hugging Face commit SHA for repeat runs"
     )
@@ -125,6 +160,10 @@ def main() -> None:
     source_files = args.source_files if args.source_files is not None else SOURCE_FILES
 
     is_model_comparison = args.candidate_file == MODEL_COMPARISON_CANDIDATE_FILE
+    is_qwen = args.model == "qwen"
+
+    if is_qwen and not is_model_comparison:
+        parser.error("Qwen reranking requires the model comparison candidate file")
 
     if is_model_comparison:
         if args.expanded:
@@ -160,13 +199,60 @@ def main() -> None:
     ):
         raise ValueError("Unexpected source/QA counts or duplicated identifiers")
 
-    revision = args.revision or model_info(MODEL_NAME).sha
+    model_name = QWEN_MODEL_NAME if is_qwen else MODEL_NAME
+    revision = args.revision or (
+        QWEN_MODEL_REVISION if is_qwen else model_info(model_name).sha
+    )
+
     if revision is None or len(revision) != 40:
         raise ValueError("Could not resolve a Hugging Face model commit")
-    model = CrossEncoder(
-        MODEL_NAME, revision=revision, device=args.device, max_length=MAX_LENGTH
-    )
-    print(f"Model: {MODEL_NAME}@{revision}")
+
+    if is_qwen:
+        model = CrossEncoder(
+            model_name,
+            revision=revision,
+            device=args.device,
+            max_length=MAX_LENGTH,
+            trust_remote_code=False,
+            model_kwargs={"dtype": torch.float32},
+        )
+
+        if (
+            model.prompts.get("query") != QWEN_QUERY_PROMPT
+            or model.default_prompt_name != "query"
+            or model.max_seq_length != MAX_LENGTH
+            or next(model.parameters()).dtype != torch.float32
+        ):
+            raise ValueError("Unexpected Qwen model configuration")
+
+        # Guard against accidentally measuring already-truncated inputs.
+        probe = [
+            (
+                "What is normalization?",
+                "Neural network normalization. " * 300,
+            )
+        ]
+
+        if qwen_pair_lengths(model, probe)[0] <= MAX_LENGTH:
+            raise ValueError("Qwen full-length diagnostic did not disable truncation")
+    else:
+        model = CrossEncoder(
+            model_name,
+            revision=revision,
+            device=args.device,
+            max_length=MAX_LENGTH,
+        )
+
+    print(f"Model: {model_name}@{revision}")
+    print(f"Parameter dtype: {next(model.parameters()).dtype}")
+    print(f"Batch size: {BATCH_SIZE}")
+
+    if is_qwen:
+        print(f"Query instruction: {QWEN_QUERY_PROMPT}")
+
+    if args.device == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
     print(f"Device: {args.device}, max pair length: {MAX_LENGTH}")
     print(f"Candidate arms: {', '.join(arms)}")
 
@@ -176,6 +262,7 @@ def main() -> None:
     pair_count = 0
     truncated_count = 0
     truncated_qa_ids: set[str] = set()
+    truncated_evidence_qa_ids: set[str] = set()
     elapsed = 0.0
 
     for question in questions:
@@ -220,17 +307,31 @@ def main() -> None:
             for source_id in pool_ids
         ]
 
+        if is_qwen:
+            lengths = qwen_pair_lengths(model, pairs)
+        else:
+            lengths = [
+                len(
+                    model.tokenizer(
+                        query,
+                        passage,
+                        add_special_tokens=True,
+                        truncation=False,
+                    )["input_ids"]
+                )
+                for query, passage in pairs
+            ]
+
         truncated_ids: list[str] = []
-        for source_id, (query, passage) in zip(pool_ids, pairs, strict=True):
-            length = len(
-                model.tokenizer(
-                    query, passage, add_special_tokens=True, truncation=False
-                )["input_ids"]
-            )
+
+        for source_id, length in zip(pool_ids, lengths, strict=True):
             if length > MAX_LENGTH:
                 truncated_count += 1
                 truncated_qa_ids.add(qa_id)
                 truncated_ids.append(source_id)
+
+        if evidence in truncated_ids:
+            truncated_evidence_qa_ids.add(qa_id)
         if args.device == "cuda":
             torch.cuda.synchronize()
 
@@ -257,7 +358,7 @@ def main() -> None:
         row: dict[str, Any] = {
             "qa_id": qa_id,
             "known_evidence_source_id": evidence,
-            "model_name": MODEL_NAME,
+            "model_name": model_name,
             "model_revision": revision,
             "arms": arm_results,
             "candidate_scores": [
@@ -275,6 +376,12 @@ def main() -> None:
             row["truncated_source_ids"] = truncated_ids
             row["candidate_file"] = candidate_file.name
             row["candidate_sha256"] = actual
+        if is_qwen:
+            row["query_instruction"] = QWEN_QUERY_PROMPT
+            row["max_pair_length"] = MAX_LENGTH
+            row["batch_size"] = BATCH_SIZE
+            row["parameter_dtype"] = "float32"
+            row["score_type"] = "yes_minus_no_logit"
 
         rows.append(row)
 
@@ -284,6 +391,13 @@ def main() -> None:
     print(f"Total predict time (including internal tokenization): {elapsed:.2f}s")
     print(f"Pairs longer than {MAX_LENGTH} tokens: {truncated_count}")
     print(f"QA with truncated pairs: {sorted(truncated_qa_ids)}")
+    print(f"QA with truncated known evidence: {sorted(truncated_evidence_qa_ids)}")
+
+    if args.device == "cuda":
+        print(
+            f"Peak allocated (GiB): {torch.cuda.max_memory_allocated() / 1024**3:.3f}"
+        )
+        print(f"Peak reserved (GiB): {torch.cuda.max_memory_reserved() / 1024**3:.3f}")
     print("One known evidence per QA; not exhaustive relevance annotations")
     for label, values in ranks.items():
         describe(values, label)
