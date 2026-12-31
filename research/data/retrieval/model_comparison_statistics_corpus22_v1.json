@@ -1,0 +1,259 @@
+{
+  "comparisons": {
+    "A_to_B": {
+      "delta_mrr": -0.0006802721088435366,
+      "hit_metrics": {
+        "1": {
+          "after": 27,
+          "before": 27,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "10": {
+          "after": 34,
+          "before": 35,
+          "delta": -0.02857142857142857,
+          "gained": 0,
+          "lost": 1,
+          "mcnemar_p_exact": 1.0
+        },
+        "3": {
+          "after": 33,
+          "before": 33,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "5": {
+          "after": 33,
+          "before": 33,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        }
+      },
+      "improved": 1,
+      "mrr_after": 0.8517006802721089,
+      "mrr_before": 0.8523809523809524,
+      "paper_cluster_bootstrap_ci95": [
+        -0.014285714285714285,
+        0.01360544217687075
+      ],
+      "paper_cluster_sign_flip": {
+        "evaluations": 8,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "question_bootstrap_ci95": [
+        -0.014965986394557821,
+        0.01360544217687075
+      ],
+      "question_sign_flip": {
+        "evaluations": 8,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "unchanged": 32,
+      "worsened": 2
+    },
+    "A_to_C": {
+      "delta_mrr": -0.004761904761904759,
+      "hit_metrics": {
+        "1": {
+          "after": 26,
+          "before": 27,
+          "delta": -0.02857142857142857,
+          "gained": 5,
+          "lost": 6,
+          "mcnemar_p_exact": 1.0
+        },
+        "10": {
+          "after": 35,
+          "before": 35,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "3": {
+          "after": 33,
+          "before": 33,
+          "delta": 0.0,
+          "gained": 1,
+          "lost": 1,
+          "mcnemar_p_exact": 1.0
+        },
+        "5": {
+          "after": 35,
+          "before": 33,
+          "delta": 0.05714285714285714,
+          "gained": 2,
+          "lost": 0,
+          "mcnemar_p_exact": 0.5
+        }
+      },
+      "improved": 7,
+      "mrr_after": 0.8476190476190476,
+      "mrr_before": 0.8523809523809524,
+      "paper_cluster_bootstrap_ci95": [
+        -0.06904761904761905,
+        0.061904761904761914
+      ],
+      "paper_cluster_sign_flip": {
+        "evaluations": 64,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "question_bootstrap_ci95": [
+        -0.11672619047619044,
+        0.10952380952380954
+      ],
+      "question_sign_flip": {
+        "evaluations": 16384,
+        "method": "exact",
+        "p_value": 0.970458984375
+      },
+      "unchanged": 21,
+      "worsened": 7
+    },
+    "B_to_D": {
+      "delta_mrr": -0.004081632653061222,
+      "hit_metrics": {
+        "1": {
+          "after": 26,
+          "before": 27,
+          "delta": -0.02857142857142857,
+          "gained": 5,
+          "lost": 6,
+          "mcnemar_p_exact": 1.0
+        },
+        "10": {
+          "after": 34,
+          "before": 34,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "3": {
+          "after": 34,
+          "before": 33,
+          "delta": 0.02857142857142857,
+          "gained": 1,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "5": {
+          "after": 34,
+          "before": 33,
+          "delta": 0.02857142857142857,
+          "gained": 1,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        }
+      },
+      "improved": 6,
+      "mrr_after": 0.8476190476190476,
+      "mrr_before": 0.8517006802721089,
+      "paper_cluster_bootstrap_ci95": [
+        -0.0707482993197279,
+        0.06258503401360545
+      ],
+      "paper_cluster_sign_flip": {
+        "evaluations": 64,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "question_bootstrap_ci95": [
+        -0.10952380952380954,
+        0.10477891156462439
+      ],
+      "question_sign_flip": {
+        "evaluations": 8192,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "unchanged": 22,
+      "worsened": 7
+    },
+    "C_to_D": {
+      "delta_mrr": 0.0,
+      "hit_metrics": {
+        "1": {
+          "after": 26,
+          "before": 26,
+          "delta": 0.0,
+          "gained": 0,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "10": {
+          "after": 34,
+          "before": 35,
+          "delta": -0.02857142857142857,
+          "gained": 0,
+          "lost": 1,
+          "mcnemar_p_exact": 1.0
+        },
+        "3": {
+          "after": 34,
+          "before": 33,
+          "delta": 0.02857142857142857,
+          "gained": 1,
+          "lost": 0,
+          "mcnemar_p_exact": 1.0
+        },
+        "5": {
+          "after": 34,
+          "before": 35,
+          "delta": -0.02857142857142857,
+          "gained": 0,
+          "lost": 1,
+          "mcnemar_p_exact": 1.0
+        }
+      },
+      "improved": 1,
+      "mrr_after": 0.8476190476190476,
+      "mrr_before": 0.8476190476190476,
+      "paper_cluster_bootstrap_ci95": [
+        -0.02142857142857143,
+        0.02142857142857143
+      ],
+      "paper_cluster_sign_flip": {
+        "evaluations": 4,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "question_bootstrap_ci95": [
+        -0.02142857142857143,
+        0.02142857142857143
+      ],
+      "question_sign_flip": {
+        "evaluations": 4,
+        "method": "exact",
+        "p_value": 1.0
+      },
+      "unchanged": 33,
+      "worsened": 1
+    }
+  },
+  "configurations": {
+    "A": "BGE encoder + BGE reranker",
+    "B": "Qwen encoder + BGE reranker",
+    "C": "BGE encoder + Qwen reranker",
+    "D": "Qwen encoder + Qwen reranker"
+  },
+  "exploratory": true,
+  "input_sha256": {
+    "cross_encoder_corpus22_bge_comparison_v1.jsonl": "9473e09e1927832daa356580964cb950de68f2b4f92adb7f707f689123562b4c",
+    "cross_encoder_corpus22_qwen_comparison_v1.jsonl": "68a2b8b4a9b50649f68a37b64189d9644f5ab44708c63d4bba28945ca43ae39c"
+  },
+  "n_evidence_papers": 7,
+  "n_questions": 35,
+  "resamples": 20000,
+  "seed": 42
+}

@@ -44,3 +44,6 @@ ideas/
 
 # Downloaded research artifacts
 research/data/
+
+# Generated interactive research report
+/research/reports/model_comparison_corpus22_v1.html

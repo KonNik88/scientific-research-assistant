@@ -16,11 +16,19 @@ def test_ordered_union_preserves_first_occurrence() -> None:
     ]
 
 
-@pytest.mark.parametrize("expanded", [False, True])
+@pytest.mark.parametrize(
+    ("expanded", "include_qwen"),
+    [
+        (False, False),
+        (True, False),
+        (True, True),
+    ],
+)
 def test_main_reproduces_saved_candidates(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     expanded: bool,
+    include_qwen: bool,
 ) -> None:
     output = tmp_path / "candidates.jsonl"
     argv = ["candidate_union_diagnostic", "--output", str(output)]
@@ -42,10 +50,20 @@ def test_main_reproduces_saved_candidates(
                 "dense_corpus22_small_v1.jsonl",
                 "--large-file",
                 "dense_corpus22_large_v1.jsonl",
-                "--include-top20",
             ]
         )
-        filename = "candidate_union_corpus22_v1.jsonl"
+
+        if include_qwen:
+            argv.extend(
+                [
+                    "--qwen-file",
+                    "dense_corpus22_qwen_v1.jsonl",
+                ]
+            )
+            filename = "candidate_union_corpus22_qwen_v1.jsonl"
+        else:
+            argv.append("--include-top20")
+            filename = "candidate_union_corpus22_v1.jsonl"
 
     monkeypatch.setattr(sys, "argv", argv)
     diagnostic.main()
