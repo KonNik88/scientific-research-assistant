@@ -48,6 +48,9 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.16.9",
 ]
+research = [
+    "plotly>=7.3.0",
+]
 
 [tool.ruff]
 target-version = "py312"

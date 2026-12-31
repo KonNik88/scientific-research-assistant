@@ -239,14 +239,7 @@ def load_results(
     return by_id
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path)
-    args = parser.parse_args()
-
-    if args.output is not None and args.output.exists():
-        parser.error(f"Output exists: {args.output}")
-
+def load_rankings() -> tuple[dict[str, list[int | None]], list[str]]:
     bge = load_results(BGE_FILE, BGE_SHA256, MODEL_NAME, MODEL_REVISION)
 
     qwen = load_results(QWEN_FILE, QWEN_SHA256, QWEN_MODEL_NAME, QWEN_MODEL_REVISION)
@@ -292,6 +285,18 @@ def main() -> None:
         ranks["C"].append(new["arms"]["bm25_large_10_reranked"]["known_evidence_rank"])
         ranks["D"].append(new["arms"]["bm25_qwen_10_reranked"]["known_evidence_rank"])
 
+    return ranks, paper_ids
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+
+    if args.output is not None and args.output.exists():
+        parser.error(f"Output exists: {args.output}")
+
+    ranks, paper_ids = load_rankings()
     report = {
         "n_questions": len(paper_ids),
         "n_evidence_papers": len(set(paper_ids)),
